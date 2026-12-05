@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+workspace/
+checkpoints/
+*.npy
+!minipick/assets/*.npz
+.ipynb_checkpoints/

@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>minipick · 物體分揀</title>
+<style>
+  :root { --ink:#15213A; --bg:#F6F4EF; --alt:#ECE7DC; --acc:#B8501F; --blue:#2C6AA8; --ok:#2E7D4F; --line:#D6CFC1; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Noto Sans TC", system-ui, sans-serif; background:var(--bg); color:var(--ink); font-size:14px; }
+  header { background:var(--ink); color:#fff; display:flex; align-items:center; gap:18px; padding:10px 18px; position:sticky; top:0; z-index:5; }
+  header h1 { font-size:17px; margin:0; font-weight:700; letter-spacing:.5px; }
+  header nav button { background:none; border:0; color:#C9D2E3; font-size:14px; padding:6px 12px; cursor:pointer; border-radius:6px; }
+  header nav button.on { background:#2A3A5C; color:#fff; }
+  #status { margin-left:auto; font-size:12px; color:#C9D2E3; }
+  #stop { background:#C62828; color:#fff; border:0; font-weight:700; padding:8px 16px; border-radius:6px; cursor:pointer; }
+  main { display:grid; grid-template-columns: minmax(0,1fr) 380px; gap:14px; padding:14px; }
+  section.tab { display:none; } section.tab.on { display:block; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px; margin-bottom:14px; }
+  .card h2 { font-size:15px; margin:0 0 8px; }
+  .card p.why { color:#5B6475; margin:0 0 10px; font-size:13px; line-height:1.55; }
+  img.view { width:100%; border-radius:8px; background:#222; display:block; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  button.b { background:var(--ink); color:#fff; border:0; border-radius:6px; padding:7px 12px; cursor:pointer; font-size:13px; }
+  button.b.acc { background:var(--acc); } button.b.ghost { background:var(--alt); color:var(--ink); }
+  button.b:disabled { opacity:.45; cursor:default; }
+  select, input { font:inherit; padding:5px 7px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  input[type=number] { width:80px; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  td, th { border-bottom:1px solid var(--alt); padding:5px 6px; text-align:left; }
+  th { color:#5B6475; font-weight:500; }
+  tr.sel { background:#FFF3E8; }
+  .pill { display:inline-block; padding:1px 7px; border-radius:10px; font-size:12px; background:var(--alt); }
+  .pill.ok { background:#DDEFE3; color:var(--ok); } .pill.no { background:#F8DDD6; color:#A33; }
+  #log { background:#0F1829; color:#D5DCEA; font-family:"JetBrains Mono", monospace; font-size:12px; height:calc(100vh - 120px);
+         overflow:auto; padding:10px; border-radius:10px; white-space:pre-wrap; position:sticky; top:62px; }
+  .grid3 { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:8px; }
+  .grid3 img { width:100%; border-radius:6px; cursor:zoom-in; }
+  .slider { display:grid; grid-template-columns: 110px 1fr 60px; gap:8px; align-items:center; margin:4px 0; }
+  .calib-list span { margin-right:6px; }
+  .note { font-size:12px; color:#5B6475; }
+</style>
+</head>
+<body>
+<header>
+  <h1>minipick</h1>
+  <nav>
+    <button data-tab="op" class="on">操作</button>
+    <button data-tab="cal">校正</button>
+    <button data-tab="arm">手臂</button>
+  </nav>
+  <span id="status">連線中…</span>
+  <button id="stop" title="Esc">立刻停止</button>
+</header>
+<main>
+<div>
+  <!-- ───────── 操作 ───────── -->
+  <section class="tab on" id="tab-op">
+    <div class="card">
+      <h2>1 · 輸入照片</h2>
+      <p class="why">用 webcam 現在拍一張，或選一張之前拍的 / 範例照片(samples/images)。即時畫面上：黃框 = 桌面 tag、藍框 = 夾爪 tag、
+        黃色四邊形 = ROI、紅色弧線 = 28cm 往下夾的極限、綠線 = 模型算的手臂骨架(跟畫面上的手臂重疊 = 校正正確)。</p>
+      <img class="view" id="live" alt="webcam">
+      <div class="row" style="margin-top:8px">
+        <button class="b acc" onclick="run(null)">拍照並分析</button>
+        <select id="imgsel"></select>
+        <button class="b" onclick="run(document.getElementById('imgsel').value)">分析這張</button>
+        <label class="note"><input type="checkbox" id="liveon" checked> 即時畫面</label>
+      </div>
+    </div>
+    <div class="card" id="rescard" style="display:none">
+      <h2>2 · 分析結果</h2>
+      <p class="why">左：SAM2 分割 + pick 順序(圈內數字) + 疊放箭頭(上 → 下)。中：高度圖(對齊後的單眼深度)。右：俯視圖(底座座標)。點圖放大。</p>
+      <div class="grid3">
+        <img id="r-ann" onclick="window.open(this.src)"><img id="r-hgt" onclick="window.open(this.src)"><img id="r-top" onclick="window.open(this.src)">
+      </div>
+      <p class="note" id="r-sum"></p>
+      <table id="objtab"></table>
+    </div>
+    <div class="card" id="plancard" style="display:none">
+      <h2>3 · 規劃與執行</h2>
+      <p class="why">黃線 = 指尖的下降 / 上抬路徑，綠線 = 夾取姿態的手臂骨架。確認沒問題再按執行。</p>
+      <img class="view" id="planimg">
+      <p id="plantxt"></p>
+      <div class="row"><button class="b acc" id="execbtn" onclick="execute()">執行這個夾取</button></div>
+    </div>
+    <div class="card">
+      <h2>自動夾取迴圈</h2>
+      <p class="why">回待命 → 拍照 → 分析 → 夾 ROI 裡最上面且規劃得出來的 → 放到「夾到旁邊放開」→ 再來。ROI 清空、連續 3 次沒夾走、或按停止就結束。</p>
+      <div class="row">最多 <input type="number" id="automax" value="10" min="1"> 個 <button class="b acc" onclick="auto()">開始</button></div>
+    </div>
+  </section>
+
+  <!-- ───────── 校正 ───────── -->
+  <section class="tab" id="tab-cal">
+    <div class="card">
+      <h2>校正狀態</h2>
+      <div class="calib-list" id="calibstate"></div>
+      <p class="note">建議順序：馬達(lerobot-calibrate，第一次連線時) → 內參 → 夾爪開口表 → 存「初始」姿態 → webcam 自動校正 → ROI → 碰桌面。
+        之後相機或桌面被碰到只要做快捷校正。</p>
+      <div class="row"><button class="b ghost" onclick="post('/api/install_samples',{})">放入範例校正檔(離線 demo)</button></div>
+    </div>
+    <div class="card">
+      <h2>A · 相機內參(ChArUco)</h2>
+      <p class="why">AprilTag 的 3D 姿態與深度反投影都用到 fx, fy, cx, cy；不去畸變的話畫面邊緣會彎、tag 姿態會歪。
+        印出板子(A4、100% 不縮放)，從各種角度與距離拍 15~25 張，板子要跑遍畫面四個角。</p>
+      <div class="row"><a class="b ghost" href="/api/charuco/board.png" style="text-decoration:none;padding:7px 12px;border-radius:6px">下載板子 PNG</a>
+        <button class="b" onclick="charucoShot()">拍一張</button> <span id="charn" class="pill">0 張</span>
+        <button class="b acc" onclick="post('/api/charuco/calibrate',{})">計算並存</button>
+        <label class="note"><input type="checkbox" id="chlive"> 顯示角點偵測</label></div>
+      <img class="view" id="chimg" style="display:none;margin-top:8px">
+    </div>
+    <div class="card">
+      <h2>B · 夾爪開口表</h2>
+      <p class="why">夾爪 % 只是馬達行程，跟兩指距離不是線性的。到「手臂」分頁把夾爪開到 0 / 25 / 50%，用尺量兩指內側距離(mm)。</p>
+      <div class="row">0% <input type="number" id="g0" value="5"> 25% <input type="number" id="g25" value="47"> 50% <input type="number" id="g50" value="89"> mm
+        <button class="b acc" onclick="saveGap()">存</button></div>
+    </div>
+    <div class="card">
+      <h2>C · webcam 自動校正(運動學)</h2>
+      <p class="why">手臂自己走 ~20 個姿態，每個拍 6 張，同時解「桌面 tag → 底座」、「夾爪 tag 安裝位置」、3 個關節零點偏移
+        (X·Mᵢ = FK(qᵢ+δ)·Y，15 個參數，Levenberg-Marquardt)。原專題：伸到桌面的誤差 12mm → 2mm。
+        需要先存「初始」姿態，桌面 tag 與夾爪 tag 都要在畫面裡。手臂會動，旁邊不要放東西。</p>
+      <div class="row"><button class="b acc" onclick="confirmPost('/api/calib/kinematic','手臂會自己走約 20 個姿態，確定周圍淨空？')">開始(約 3 分鐘)</button></div>
+    </div>
+    <div class="card">
+      <h2>D · 快捷校正</h2>
+      <p class="why">相機或桌面被碰到時用：手臂停在「初始」姿態拍 12 張，沿用 C 解出的零點與夾爪 tag 位置，只重算「桌面 tag → 底座」。
+        各張分散 > 3mm 不准存。</p>
+      <div class="row"><button class="b acc" onclick="post('/api/calib/quick',{})">拍 12 張計算</button></div>
+    </div>
+    <div class="card">
+      <h2>E · ROI(夾取範圍)</h2>
+      <p class="why">底座座標的矩形；分割、深度、pick order 看整張桌面，ROI 只決定「手臂夾哪些」。四個角最好都在紅色弧線(28cm)內。存了之後看操作分頁的即時畫面。</p>
+      <div class="row">中心 x <input type="number" step="0.005" id="roi-cx"> y <input type="number" step="0.005" id="roi-cy">
+        寬 <input type="number" step="0.005" id="roi-w"> 長 <input type="number" step="0.005" id="roi-h"> 轉 <input type="number" step="1" id="roi-yaw">°
+        <label><input type="checkbox" id="roi-en" checked> 啟用</label> <button class="b acc" onclick="saveRoi()">存</button></div>
+      <p class="note">單位：公尺。底座座標：x 往前、y 往左。</p>
+    </div>
+    <div class="card">
+      <h2>F · 碰桌面校正</h2>
+      <p class="why">指尖垂直往下慢慢探(每步 0.5mm)，「實際比指令高出 3mm」= 碰到桌面。量出模型指尖與真實指尖的差 e(x,y)
+        (原專題：手指比 URDF 短 16.6mm)，規劃時沿夾爪軸修正。做完 C 之後要重做。桌上要淨空。</p>
+      <div class="row"><button class="b acc" onclick="confirmPost('/api/calib/touch','指尖會碰桌面 5~7 個點，桌面淨空了嗎？')">開始</button></div>
+    </div>
+    <div class="card" id="pendcard" style="display:none">
+      <h2>待確認的校正結果</h2>
+      <pre id="pending" style="font-size:12px;white-space:pre-wrap"></pre>
+      <button class="b acc" onclick="post('/api/calib/save',{})">存</button>
+    </div>
+  </section>
+
+  <!-- ───────── 手臂 ───────── -->
+  <section class="tab" id="tab-arm">
+    <div class="card">
+      <h2>關節</h2>
+      <p class="why">拉滑桿設定目標，按「移動」才會動(每步 ≤ 6°，閉迴路)。角度是 LeRobot 的馬達角度(度)。</p>
+      <div id="sliders"></div>
+      <div class="row" style="margin-top:8px"><button class="b acc" onclick="moveTo()">移動</button>
+        <button class="b ghost" onclick="syncSliders()">滑桿回到目前位置</button>
+        <button class="b ghost" onclick="post('/api/torque',{on:false})">扭力關(用手扳)</button>
+        <button class="b ghost" onclick="post('/api/torque',{on:true})">扭力開</button></div>
+    </div>
+    <div class="card">
+      <h2>夾爪</h2>
+      <div class="row"><input type="range" id="grip" min="0" max="100" value="0" style="flex:1"> <span id="gripv">0%</span>
+        <button class="b acc" onclick="post('/api/gripper',{pct:+grip.value,confirm:true})">移動夾爪</button></div>
+    </div>
+    <div class="card">
+      <h2>姿態</h2>
+      <p class="why">需要兩個姿態：「初始」(待命，拍照時手臂不要擋住桌面，夾爪 tag 朝相機) 和「夾到旁邊放開」(放置點，不要在 ROI 裡)。</p>
+      <div class="row"><button class="b" onclick="savePose('初始')">把目前位置存成「初始」</button>
+        <button class="b" onclick="savePose('夾到旁邊放開')">存成「夾到旁邊放開」</button></div>
+      <table id="posetab" style="margin-top:8px"></table>
+    </div>
+  </section>
+</div>
+<div id="log"></div>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

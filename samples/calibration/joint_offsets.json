@@ -1,0 +1,13 @@
+{
+  "_comment": "關節零點偏移(度)：手臂實際關節角 = 馬達讀到的角度 + offset。FK/IK 透過 kinematic_calib.OffsetKinematics 套用。",
+  "offsets_deg": {
+    "shoulder_lift": 0.33471933849261076,
+    "elbow_flex": -7.268775650023139,
+    "wrist_flex": 0.6337551473422305
+  },
+  "sigma_offsets_deg": {
+    "shoulder_lift": 0.4833796456238086,
+    "elbow_flex": 0.6152877308770579,
+    "wrist_flex": 0.6536736130577513
+  }
+}

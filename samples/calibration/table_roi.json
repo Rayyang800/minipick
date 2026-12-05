@@ -1,0 +1,15 @@
+{
+  "enabled": true,
+  "center_m": [
+    0.173,
+    0.06
+  ],
+  "size_m": [
+    0.219,
+    0.219
+  ],
+  "yaw_deg": 7.0,
+  "height_m": 0.055,
+  "_comment": "底座座標系(公尺)；center 是桌面上的中心點，yaw 繞 z 軸，height 只用在畫框",
+  "_saved": "2026-12-03 18:54:00"
+}

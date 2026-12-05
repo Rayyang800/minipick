@@ -1,0 +1,9 @@
+{
+  "_comment": "webcam AVerMedia PW310P\uff0c\u5f71\u50cf\u5df2\u7528 calib.yaml \u7684\u7578\u8b8a\u4fc2\u6578\u53bb\u7578\u8b8a\uff0cK \u6cbf\u7528\u539f\u672c\u7684",
+  "fx": 1499.4915360138377,
+  "fy": 1494.335134177781,
+  "cx": 928.3387391799204,
+  "cy": 546.9454906963707,
+  "image_width": 1920,
+  "image_height": 1080
+}

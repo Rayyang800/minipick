@@ -1,0 +1,164 @@
+# minipick：一台 webcam + SO-101，把疊在一起的東西從最上面開始夾走
+
+這是「物體分揀」專題的**最小可執行版本**，給第一次接觸的人照著架起來用。主要步驟：
+
+```
+webcam 拍一張 ─▶ SAM2 分割 ─▶ Depth Anything V2 + 桌面 AprilTag → 公尺深度 ─▶ 高度圖補漏掉的物體
+             ─▶ 在手臂底座座標判斷「誰壓在誰上面」→ pick order
+             ─▶ 手臂自己產生做得到的夾法(5 軸限制)→ IK / 直線下降 / 防撞檢查
+             ─▶ 安全高度 → 垂直下降 → 慢慢閉合偵測接觸 → 垂直抬起 → 放到旁邊 → 再拍一張
+```
+
+- 只有一台斜拍的 RGB webcam，沒有深度相機。物體不用事先建模。
+- 網頁介面可以用眼睛檢查每一步：即時畫面上會疊 tag 座標軸、ROI、手臂模型骨架，也看得到分割、高度圖、俯視圖和規劃出的路徑。
+- **沒有手臂、沒有相機也能玩**：`--no-arm --no-camera` 搭配內附的兩張實拍範例照片和校正檔，整個流程都能跑。
+
+> 原理的完整說明見 workshop 簡報與講稿。這個 repo 的程式盡量一個檔案對應一個步驟，並在檔頭寫上原理。
+
+---
+
+## 1. 需要的設備
+
+| 項目 | 規格 / 原專題用的 | 備註 |
+|---|---|---|
+| 手臂 | **SO-101 follower**(6 顆 Feetech STS3215，12V 電源) | USB 串列埠，預設 `/dev/ttyACM0` |
+| 相機 | 1080p USB webcam(原專題：AVerMedia PW310P) | 架在手臂斜前上方俯拍，仰角約 45~50°，離桌約 60~80cm；手臂、桌面 tag 和整個 ROI 都要在畫面裡 |
+| 桌面 tag | AprilTag **tag36h11 id 0，80mm** | 平貼在桌上，位置在手臂前方約 20~30cm、ROI 旁邊。**貼好就不要再動**：它是整個系統的座標原點 |
+| 夾爪 tag | AprilTag **tag36h11 id 1，20mm** | 貼在固定爪外側，待命姿態時要朝向相機。只有校正時用到 |
+| ChArUco 板 | 11×8 格、每格 15mm、marker 11mm、DICT_4X4_50 | 內參校正用，網頁上可以下載 PNG，用 A4 印 |
+| 電腦 | Ubuntu、NVIDIA GPU(8GB 就夠，原專題用 RTX 4060 Laptop) | 沒有 GPU 也能跑，但 SAM2 一張要 1~2 分鐘 |
+| 其他 | 夾具(把手臂底座固定在桌邊)、尺(量夾爪開口和 tag 大小) | 桌面最好是不反光的素色 |
+
+**列印 tag**：執行 `python tools/print_tags.py` 會產生 `workspace/tags_A4.png`，用「實際大小 / 100%」列印。印好後**用尺量黑色方框**，要剛好 80mm 和 20mm。尺寸錯了，所有距離都會等比例錯。
+
+## 2. 安裝
+
+```bash
+git clone https://github.com/Rayyang800/minipick.git && cd minipick
+```
+
+```bash
+conda env create -f environment.yml
+```
+
+```bash
+conda activate minipick && python tools/download_models.py
+```
+
+- 模型總共約 300MB：SAM2.1 hiera-small 和 Depth Anything V2 Small，都從 HuggingFace 下載。
+- 只想練習視覺或 `--no-arm` 模式的話，可以把 `environment.yml` 裡的 `lerobot` 那一行刪掉。
+- 校正結果、拍的照片和分析結果都放在 `workspace/`，用環境變數 `MINIPICK_HOME` 可以換位置。
+
+## 3. 先不接硬體試一次
+
+```bash
+python tools/offline_demo.py samples/images/demo1.jpg
+```
+
+這會用範例照片跑完整個 pipeline，依 pick order 規劃，再讓假手臂執行。結果圖在 `workspace/results/demo1/`：
+
+- `annotated.jpg`：分割結果。圈內數字是 pick 順序，紅箭頭從上面的物體指向被壓的物體。
+- `height.jpg`：對齊後的高度圖。
+- `top_view.jpg`：底座座標的俯視圖。紅色弧線是往下夾的極限(28cm)。
+- `result.json`：每個物體的位置、高度、尺寸、姿態，以及疊放關係和被剔除的原因。
+
+網頁版：
+
+```bash
+python -m minipick.web --no-arm --no-camera
+```
+
+打開 http://127.0.0.1:8000，在「操作」分頁選 `samples/images/demo1.jpg` → 分析 → 在表格裡按某個物體的「規劃」→ 看路徑 → 執行(假手臂)。
+
+## 4. 接上真的手臂與相機
+
+```bash
+python -m minipick.web
+```
+
+| 環境變數 | 用途 |
+|---|---|
+| `SO101_PORT` | 手臂串列埠(預設 `/dev/ttyACM0`，可以用 `ls -l /dev/serial/by-id/` 查) |
+| `SO101_ROBOT_ID` | LeRobot 的馬達校正檔名稱(預設 `main_follower`) |
+| `MINIPICK_WEBCAM` | webcam：填 `/dev/video2`，或名稱片段，例如 `AVerMedia` |
+
+**先接好 USB、打開手臂電源，再啟動伺服器。** 第一次連線時，LeRobot 會帶你做馬達校正，見下一節第 0 步。
+
+## 5. 校正：照順序做一次
+
+每一步都在網頁的「校正」或「手臂」分頁做，也都說明了**為什麼要做**。
+
+| # | 校正 | 做什麼 | 為什麼 | 什麼時候要重做 |
+|---|---|---|---|---|
+| 0 | 馬達校正(LeRobot) | 每個關節轉到中間和兩端 | 把馬達的編碼器讀數換成角度，訂出 0° 與可動範圍 | 換馬達或拆裝之後 |
+| A | 相機內參 | 拍 15~25 張 ChArUco 板 | 算 fx、fy、cx、cy 和鏡頭畸變；tag 姿態和深度反投影都要用 | 換相機或換解析度 |
+| B | 夾爪開口表 | 夾爪開到 0 / 25 / 50%，用尺量兩指距離 | 夾爪 % 跟開口不是線性關係；規劃要知道「5cm 寬要開幾 %」 | 換手指 |
+| — | 存姿態 | 在「手臂」分頁存「初始」(待命，夾爪 tag 朝相機)和「夾到旁邊放開」(放置點) | 待命姿態是校正和拍照的起點 | 想換位置時 |
+| C | **webcam 自動校正** | 手臂自己走約 20 個姿態，相機同時看桌面 tag 和夾爪 tag | 解出「桌面 tag → 底座」、夾爪 tag 的位置、3 個關節零點偏移(X·Mᵢ = FK(qᵢ+δ)·Y)。原專題伸到桌面的誤差從 12mm 降到 2mm | 手臂底座被移動、重做馬達校正 |
+| D | 快捷校正 | 手臂停在待命姿態，拍 12 張 | 相機或桌面被碰到時，只重算「桌面 tag → 底座」，幾秒就好；各張分散超過 3mm 不准存 | 相機或 tag 被碰到 |
+| E | ROI | 輸入底座座標的矩形 | 手臂只夾 ROI 裡的東西；四個角最好在 28cm 弧線內 | 換工作範圍 |
+| F | 碰桌面校正 | 指尖在 5~7 個點垂直往下探，碰到桌面就停 | 量出模型指尖和真實指尖的差(原專題的手指比 URDF 短 16.6mm)，規劃時修正 | C 重做之後 |
+
+**怎麼確認校正正確**：看「操作」分頁的即時畫面，**綠色的模型骨架要疊在畫面裡的手臂上**，黃色 ROI 框要落在你想要的位置。
+
+## 6. 開始夾
+
+1. 讓手臂回「初始」，桌上放幾樣東西，可以互相疊。
+2. 「操作」→「拍照並分析」→ 檢查分割、高度和 pick order。
+3. 對 pick 1 的物體按「規劃」→ 看黃色路徑 → 「執行這個夾取」。
+4. 熟悉流程後再用「自動夾取迴圈」。
+
+**安全**：網頁右上的「立刻停止」或按 Esc，手臂約 0.1 秒內會停在原地並保持扭力。**不要用手去擋手臂。** 程式只知道桌面和照片裡看得到的東西，照片外的障礙物要自己移開。
+
+## 7. 程式地圖
+
+| 檔案 | 步驟 |
+|---|---|
+| `minipick/config.py` | 所有可調參數(單位：公尺、度) |
+| `minipick/camera.py`、`minipick/tags.py` | webcam、去畸變；AprilTag 偵測(**只接受 id 0 當桌面**) |
+| `minipick/vision/segment.py` | ② SAM2 自動分割(32×32 點)，濾掉反光、背景和 tag 紙 |
+| `minipick/vision/depth.py` | ③ 相對深度 → 公尺：1/Z = a·rel + b + c·u + e·v，用 tag、整張桌面(±8mm)和手臂錨點擬合 |
+| `minipick/vision/proposals.py` | ③b 高度圖 top-hat → 凸起區塊 → 密集 prompt SAM2，把細長的小東西補回來 |
+| `minipick/vision/spatial.py` | ④ 底座座標 3D 分析：剔除非物體、去重複、疊放三種證據(接觸、俯視重疊、切成兩段)、拓撲排序 |
+| `minipick/vision/pipeline.py` | 把上面串起來；`python -m minipick.vision.pipeline <照片>` |
+| `minipick/kinematics.py` | 讀 URDF 自己算 FK(已跟 LeRobot/placo 比對，差 < 1e-15)、多起點 IK、關節零點和手指長度修正 |
+| `minipick/planner.py` | 5 軸可行候選 → 寬度 / 指尖高度 → IK → 直線下降 → 防撞 → 上抬 |
+| `minipick/executor.py` | 「C 字」動作執行 |
+| `minipick/arm/` | LeRobot SO101Follower 包裝 + 假手臂；閉迴路移動原語 |
+| `minipick/calib/` | 校正檔讀寫、內參、夾爪開口表、手眼 + 零點(`python -m minipick.calib.handeye` 會跑合成資料自我測試)、快捷、碰桌面 |
+| `minipick/web/` | Flask 網頁 |
+| `tools/` | 印 tag、下載模型、離線 demo、(維護用)從 URDF 網格取樣手臂表面點 |
+| `samples/` | 兩張實拍照片(已去畸變，附拍照當下的關節角度和內參)和一組原專題的校正檔 |
+
+## 8. 跟原專題的差異
+
+- **GraspNet 投票沒有放進來**。原專題用 GraspNet baseline 給候選加分(support 分數)，但真正決定夾法的是「手臂自己產生的幾何候選 + 驗證鏈」，所以 minipick 只保留幾何候選。GraspNet 要編譯 CUDA 擴充(pointnet2、knn)，對第一次架設的人門檻太高。想加回去的話，在 `planner.Planner.candidates` 把投影到手臂平面、偏離 ≤ 20° 的 GraspNet 夾取加進候選，或加到分數裡。
+- 規劃的 IK 用 scipy 多起點最小平方法，取代 placo。
+- 手臂表面點從 URDF 的 STL 網格取樣(`minipick/assets/arm_points.npz`)。它是深度對齊的高度錨點，也用來把手臂本體從物體裡剔除。
+- 執行部分沒有原專題的「高處繞底座」路徑規劃，搬運就是「先抬到待命高度 → 轉 pan → 到放置姿態」。放置點周圍要淨空。
+- 不包含原專題的其他延伸：自訓模型、雙鏡頭、重建、cuRobo、串流等等。
+
+## 9. 常見問題
+
+| 狀況 | 原因 / 處理 |
+|---|---|
+| 「看不到桌面 tag(id 0)」 | tag 被擋住、線壓到白邊，或反光。tag 四周要留白邊 |
+| 高度圖整片歪斜、物體高度是負的 | 內參沒做或做錯；tag 尺寸印錯(用尺量) |
+| 綠色骨架跟手臂對不上 | tag 或相機被移動過 → 做快捷校正；手臂被移動過 → 做 webcam 自動校正 |
+| 夾的時候指尖撞桌或夾太高 | 做碰桌面校正；確認夾爪開口表 |
+| 規劃不出來：「離轉軸 xx cm，太遠」 | 往下夾的極限大約是 28cm，把東西放近一點 |
+| `CUDA out of memory` | 同時開了兩個用 GPU 的程式(例如網頁伺服器 + offline_demo)，關掉其中一個 |
+
+## 10. 作者
+
+- [Rayyang800](https://github.com/Rayyang800)
+- [Y0uchengLin](https://github.com/Y0uchengLin)
+
+## 11. 授權與致謝
+
+本專案以 [Apache License 2.0](LICENSE) 授權，第三方素材的說明見 [NOTICE](NOTICE)。
+
+
+- SO-101 URDF 與網格：[TheRobotStudio/SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100)(Apache-2.0，見 `minipick/assets/SO-ARM100-LICENSE`)
+- [SAM 2](https://github.com/facebookresearch/sam2)(Apache-2.0)、[Depth Anything V2 Small](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf)(Apache-2.0)
+- [LeRobot](https://github.com/huggingface/lerobot)(Apache-2.0)、[pupil-apriltags](https://github.com/pupil-labs/apriltags)、OpenCV

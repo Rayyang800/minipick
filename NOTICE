@@ -1,0 +1,18 @@
+minipick
+Copyright 2026 Rayyang800 (https://github.com/Rayyang800) and Y0uchengLin (https://github.com/Y0uchengLin)
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes third-party material:
+
+- SO-101 URDF and STL meshes from TheRobotStudio/SO-ARM100
+  (https://github.com/TheRobotStudio/SO-ARM100), Apache License 2.0,
+  see minipick/assets/SO-ARM100-LICENSE.
+  minipick/assets/so101_new_calib.urdf is included unmodified.
+  minipick/assets/arm_points.npz is a derived work: surface points sampled
+  from the SO-101 STL meshes by tools/build_arm_points.py.
+
+Model weights are NOT included; they are downloaded at run time from
+Hugging Face under their own licenses:
+- SAM 2.1 hiera-small (facebook/sam2.1-hiera-small), Apache License 2.0
+- Depth Anything V2 Small (depth-anything/Depth-Anything-V2-Small-hf), Apache License 2.0

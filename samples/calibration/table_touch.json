@@ -1,0 +1,119 @@
+{
+  "_comment": "碰桌面校正：e = 碰到桌面時模型算的指尖高度 - 模型桌面高度(公尺)，e(x,y) = a + b·x + c·y。規劃用 TouchCorrectedKinematics 套用(見 touch_calib.py)。重做馬達/運動學校正後會被停用。",
+  "saved": "2026-12-03 19:04:26",
+  "plane": [
+    0.004206947253700813,
+    -0.005924026022591705,
+    -0.03148133217828927
+  ],
+  "n": 7,
+  "mean_e_m": 0.0007461742802121056,
+  "rms_residual_m": 0.0005861989573709034,
+  "points": [
+    {
+      "x": 0.173,
+      "y": 0.06,
+      "e_m": 0.0012602655966548254,
+      "method": "load",
+      "pushed_m": 0.0014743298156000648,
+      "load_base": {
+        "shoulder_lift": 0.0,
+        "wrist_flex": 32.0
+      },
+      "load_last": {
+        "shoulder_lift": -28,
+        "wrist_flex": 72
+      }
+    },
+    {
+      "x": 0.23973737735130274,
+      "y": 0.14541994769531186,
+      "e_m": -0.002447216828754439,
+      "method": "lag",
+      "pushed_m": 0.00328486042669567,
+      "load_base": {
+        "shoulder_lift": 28.0,
+        "wrist_flex": 40.0
+      },
+      "load_last": {
+        "shoulder_lift": 0,
+        "wrist_flex": 64
+      }
+    },
+    {
+      "x": 0.25841994769531185,
+      "y": -0.006737377351302767,
+      "e_m": 0.002665619383355777,
+      "method": "load",
+      "pushed_m": 0.0023476691594408444,
+      "load_base": {
+        "shoulder_lift": 24.0,
+        "wrist_flex": 32.0
+      },
+      "load_last": {
+        "shoulder_lift": -20,
+        "wrist_flex": 56
+      }
+    },
+    {
+      "x": 0.08758005230468811,
+      "y": 0.12673737735130275,
+      "e_m": 6.3210835653501e-05,
+      "method": "load",
+      "pushed_m": 0.0020690645544392894,
+      "load_base": {
+        "shoulder_lift": 0.0,
+        "wrist_flex": 32.0
+      },
+      "load_last": {
+        "shoulder_lift": -36,
+        "wrist_flex": 64
+      }
+    },
+    {
+      "x": 0.2490786625233073,
+      "y": 0.06934128517200455,
+      "e_m": 0.0017918772412789516,
+      "method": "lag",
+      "pushed_m": 0.0031941182326657392,
+      "load_base": {
+        "shoulder_lift": 38.0,
+        "wrist_flex": 36.0
+      },
+      "load_last": {
+        "shoulder_lift": 20,
+        "wrist_flex": 40
+      }
+    },
+    {
+      "x": 0.16365871482799543,
+      "y": 0.1360786625233073,
+      "e_m": -0.0013607650708960112,
+      "method": "load",
+      "pushed_m": 0.002015821463219841,
+      "load_base": {
+        "shoulder_lift": 20.0,
+        "wrist_flex": 34.0
+      },
+      "load_last": {
+        "shoulder_lift": -24,
+        "wrist_flex": 60
+      }
+    },
+    {
+      "x": 0.18234128517200454,
+      "y": -0.01607866252330732,
+      "e_m": 0.0032502288041921347,
+      "method": "load",
+      "pushed_m": 0.0019500904274663694,
+      "load_base": {
+        "shoulder_lift": 0.0,
+        "wrist_flex": 32.0
+      },
+      "load_last": {
+        "shoulder_lift": -36,
+        "wrist_flex": 72
+      }
+    }
+  ]
+}

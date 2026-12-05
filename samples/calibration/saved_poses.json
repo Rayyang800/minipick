@@ -1,0 +1,32 @@
+{
+  "poses": [
+    {
+      "id": "968b3c66",
+      "note": "夾到旁邊放開",
+      "joints_deg": {
+        "shoulder_pan": 81.23076923076923,
+        "shoulder_lift": 9.978021978021978,
+        "elbow_flex": -5.142857142857143,
+        "wrist_flex": 86.98901098901099,
+        "wrist_roll": -23.956043956043956
+      },
+      "gripper_pct": 82.65093684941013,
+      "created_at": "2026-10-14 14:27:06"
+    },
+    {
+      "id": "0ecf94fd",
+      "note": "初始",
+      "joints_deg": {
+        "shoulder_pan": -0.3516483516483517,
+        "shoulder_lift": -58.32967032967033,
+        "elbow_flex": 59.472527472527474,
+        "wrist_flex": -18.945054945054945,
+        "wrist_roll": -100.96703296703296
+      },
+      "gripper_pct": 6.2456627342123525,
+      "created_at": "2026-10-14 19:46:28"
+    }
+  ],
+  "home_pose_id": "0ecf94fd",
+  "place_pose_id": "968b3c66"
+}

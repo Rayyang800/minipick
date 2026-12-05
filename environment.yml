@@ -1,0 +1,23 @@
+# conda env create -f environment.yml && conda activate minipick
+# GPU：NVIDIA(8GB 夠)，驅動支援 CUDA 12.4 以上。沒有 GPU 也能跑，只是 SAM2 一張要 1~2 分鐘。
+name: minipick
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu124
+      - torch>=2.5
+      - torchvision
+      - numpy>=1.26,<2.3
+      - scipy>=1.11
+      - opencv-contrib-python-headless>=4.10     # 要 aruco(ChArUco)；跟 lerobot 的 opencv 衝突時改用 opencv-python
+      - pupil-apriltags>=1.0.4
+      - pillow
+      - flask>=3.0
+      - transformers>=4.45                       # Depth Anything V2
+      - huggingface_hub
+      - "SAM-2 @ git+https://github.com/facebookresearch/sam2.git"
+      # 原專題用的 LeRobot 版本(2026-09-22 的 main)。只做視覺 / --no-arm 練習可以不裝。
+      - "lerobot[feetech] @ git+https://github.com/huggingface/lerobot.git@9a6bb61043bac8c14353fcb6ea513b7473c118e3"
