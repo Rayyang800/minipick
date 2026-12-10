@@ -34,6 +34,9 @@ TABLE_CONTACT_MAX_H_M = 0.008
 OCCLUDED_EXT_M, LIFTED_DH_M = 0.04, 0.008
 # 切兩段
 SPLIT_MAX_TOP_M, SPLIT_MIN_GAP_FRAC = 0.06, 0.5
+# 同一個物體被上面的東西擋成兩段、SAM2 切成兩個 mask：兩段頂部高度差、跟連線的橫向偏移(÷ 合起來的寬)上限
+HALVES_MAX_DTOP_M, HALVES_MAX_OFFSET = 0.015, 0.5
+HALVES_MAX_WIDTH_RATIO, HALVES_MAX_WIDTH_GROW = 1.5, 1.3   # 兩段橫向寬度比、合起來最多比較寬的那段寬多少
 # 排序
 NEAR_HIGHER_DIST_M, NEAR_HIGHER_DTOP_M = 0.03, 0.005
 FLAT_TILT_DEG, EDGE_TILT_DEG = 20.0, 60.0
@@ -306,6 +309,82 @@ def overlap_stacking(scene, masks, ids, stats, table_contact):
     return out
 
 
+def merge_occluded_halves(scene, masks, ids, stats, log=print):
+    """同一個矮物體被壓在上面的 C 擋成兩段，SAM2 給了兩個 mask(A、B)→ 合併回一個。
+
+    條件(全部成立)：A、B 都矮(頂 < 6cm)、頂部高度差 < 1.5cm、彼此幾乎不重疊；A、B 各自碰到 C；
+    A∪B 的凸包扣掉 A、B 之後的「缺口」，至少一半被 C 蓋住；
+    俯視時 A、B 排成一直線(橫向偏移 < 合起來寬度的一半)，而且兩段「橫向的寬度」差不多
+    (同一個盒子的兩端一樣寬；兩個不同的東西剛好排在一起通常不會)。
+    同時有好幾組符合時，先合併寬度最一致的那組。合併後，「證據 3：被切成兩段」就會判斷 C 壓在它上面。
+    回傳 (新的 ids, {被併掉的 id: 原因})。
+    """
+    low = [i for i in ids if np.percentile(stats[i]["h"], 90) < SPLIT_MAX_TOP_M]
+    touch = {i: cv2.dilate(masks[i].astype(np.uint8), np.ones((9, 9), np.uint8)) > 0 for i in ids}
+    gone, why = set(), {}
+
+    def width_along(xy, nrm):
+        return float(np.ptp(np.percentile(xy @ nrm, [5, 95])))
+
+    def score_pair(a, b):
+        """符合條件就回傳 (寬度不一致的程度, C)，不符合回傳 None。"""
+        ta, tb = (float(np.percentile(stats[i]["h"], 95)) for i in (a, b))
+        if abs(ta - tb) > HALVES_MAX_DTOP_M:
+            return None
+        if (touch[a] & masks[b]).sum() > 0.2 * min(masks[a].sum(), masks[b].sum()):
+            return None
+        ca, cb = np.median(stats[a]["xy"], 0), np.median(stats[b]["xy"], 0)
+        u = cb - ca
+        L = float(np.linalg.norm(u))
+        if L < 1e-3:
+            return None
+        u /= L
+        nrm = np.array([-u[1], u[0]])
+        wa, wb = width_along(stats[a]["xy"], nrm), width_along(stats[b]["xy"], nrm)
+        w = width_along(np.vstack([stats[a]["xy"], stats[b]["xy"]]), nrm)
+        if min(wa, wb) <= 0 or max(wa, wb) / min(wa, wb) > HALVES_MAX_WIDTH_RATIO:
+            return None
+        if w > HALVES_MAX_WIDTH_GROW * max(wa, wb) or abs(float((cb - ca) @ nrm)) > HALVES_MAX_OFFSET * w:
+            return None
+        ab = (masks[a] | masks[b]).astype(np.uint8)
+        cs, _ = cv2.findContours(ab, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        hull = np.zeros_like(ab)
+        cv2.fillConvexPoly(hull, cv2.convexHull(np.vstack(cs)), 1)
+        gap = (hull > 0) & ~(ab > 0)
+        if gap.sum() < 0.1 * min(masks[a].sum(), masks[b].sum()):
+            return None
+        best = None
+        for c in ids:
+            if c in (a, b) or c in gone or not ((touch[c] & masks[a]).any() and (touch[c] & masks[b]).any()):
+                continue
+            frac = (gap & touch[c]).sum() / gap.sum()
+            if frac >= SPLIT_MIN_GAP_FRAC and (best is None or frac > best[1]):
+                best = (c, frac)
+        if best is None:
+            return None
+        return max(wa, wb) / min(wa, wb), best[0]
+
+    while True:
+        cand = [i for i in low if i not in gone]
+        found = []
+        for k, a in enumerate(cand):
+            for b in cand[k + 1:]:
+                s = score_pair(a, b)
+                if s is not None:
+                    found.append((s[0], a, b, s[1]))
+        if not found:
+            break
+        _, a, b, c = min(found)
+        keep, drop = (a, b) if masks[a].sum() >= masks[b].sum() else (b, a)
+        masks[keep] = masks[keep] | masks[drop]
+        stats[keep] = mask_stats(scene, masks[keep])
+        touch[keep] = touch[keep] | touch[drop]
+        gone.add(drop)
+        why[drop] = f"跟 #{keep} 是同一個物體(被 #{c} 擋成兩段)"
+        log(f"  #{drop} 併進 #{keep}：同一個物體被 #{c} 擋成兩段")
+    return [i for i in ids if i not in gone], why
+
+
 def split_occlusion(masks, ids, stats):
     """證據 3：矮的 B 被 A 切成兩段。"""
     out = []
@@ -392,6 +471,8 @@ def analyze(scene, masks, scores, arm=None, log=print):
     ids = [i for i in ids if i not in ring_bad]
     for r in rejected:
         log(f"  剔除 #{r['id']}: {r['reason']}")
+    ids, halves = merge_occluded_halves(scene, masks, ids, stats, log=log)
+    rejected += [{"id": k, "reason": v} for k, v in halves.items()]
 
     union = np.zeros((scene.H, scene.W), bool)
     for m in masks.values():
@@ -409,6 +490,10 @@ def analyze(scene, masks, scores, arm=None, log=print):
         edges.append({"above": up, "below": low, "method": method, "why": why, "point_px": cp})
         log(f"  #{up} 壓在 #{low} 上({method}：{why})")
 
+    # 「被切成兩段」最可靠(看得到的兩段中間被另一個擋住 = 那個一定在上面)，先加；
+    # 後面的接觸 / 俯視重疊證據如果方向相反就不會蓋過它(add 不接受反方向)
+    for up, low, why in split_occlusion(masks, ids, stats):
+        add(up, low, "split", why)
     for (a, b), n in support.items():
         if n < CONTACT_MIN_PX or support.get((b, a), 0) > n:
             continue
@@ -417,8 +502,6 @@ def analyze(scene, masks, scores, arm=None, log=print):
         add(a, b, "contact", f"接觸 {n} px", contact_px[(a, b)])
     for up, low, why in overlap_stacking(scene, masks, ids, stats, table_contact):
         add(up, low, "overlap", why)
-    for up, low, why in split_occlusion(masks, ids, stats):
-        add(up, low, "split", why)
 
     objs = {}
     for oid in ids:
@@ -440,6 +523,21 @@ def analyze(scene, masks, scores, arm=None, log=print):
             "on_table": table_contact.get(oid, 0) >= CONTACT_MIN_PX,
             "centroid_px": [mu["m10"] / mu["m00"], mu["m01"] / mu["m00"]],
         }
+    # 疊在上面的物體：深度量出來的頂不可能比下面那個還矮 → 整個往上修正(由下往上傳)
+    fixed = True
+    while fixed:
+        fixed = False
+        for e in edges:
+            up, low = objs[e["above"]], objs[e["below"]]
+            need = low["height_top_m"] + config.STACKED_MIN_THICK_M - up["height_top_m"]
+            if need > 0.002:
+                up["height_top_m"] += need
+                up["height_bottom_m"] += need
+                up["position_base_m"][2] = up["height_top_m"] / 2
+                up["height_fix_m"] = up.get("height_fix_m", 0.0) + need
+                log(f"  #{e['above']} 壓在 #{e['below']}(頂 {low['height_top_m'] * 100:.1f}cm)上，量到的頂太矮，"
+                    f"往上修正 {need * 100:.1f}cm")
+                fixed = True
     # 緊貼(照片上 3cm 內)而且明顯比較高的 → 沒有硬性順序時先拿它
     near_px = 2 * int(scene.K["fx"] * NEAR_HIGHER_DIST_M / max(float(np.median(scene.depth[scene.depth > 0])), 0.1)) + 1
     ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (near_px, near_px))

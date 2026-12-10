@@ -25,17 +25,28 @@ def _home(robot):
     return np.array([p["joints_deg"][j] for j in config.ARM_JOINTS])
 
 
-def _grab_poses(cam, und, K, n, after):
-    """拍 n 張，回傳兩個 tag 都看得到的 [(table_pose, ee_pose)]。"""
+def _grab_poses(cam, und, K, n, after, stats=None):
+    """拍 n 張，回傳兩個 tag 都看得到的 [(table_pose, ee_pose)]。
+    stats(dict)會累計每種狀況的張數，給「這個姿態不用」的訊息說明原因。"""
     out = []
     t = after
     for _ in range(n):
         f = und(cam.read(fresh_after=t))
         t = time.time()
         d = tags.detect_both(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), K)
+        if stats is not None:
+            for key, name in (("table", "桌面 tag"), ("ee", "夾爪 tag")):
+                if not d["seen"][key]:
+                    stats[f"沒看到{name}"] = stats.get(f"沒看到{name}", 0) + 1
+                elif d[key] is None:
+                    stats[f"{name}姿態是鏡射解"] = stats.get(f"{name}姿態是鏡射解", 0) + 1
         if d["table"] is not None and d["ee"] is not None:
             out.append(((d["table"]["R"], d["table"]["t"]), (d["ee"]["R"], d["ee"]["t"])))
     return out
+
+
+def _why(stats, n):
+    return "、".join(f"{k} {v}/{n}" for k, v in stats.items()) or "原因不明"
 
 
 def kinematic_session(robot, cam, und, log=print, frames_per_pose=6, settle_s=1.0):
@@ -67,12 +78,17 @@ def kinematic_session(robot, cam, und, log=print, frames_per_pose=6, settle_s=1.
             log(f"[校正] 姿態 {i + 1}/{len(targets)}")
             motion.interpolate_move(robot, q)
             time.sleep(settle_s)
-            obs = _grab_poses(cam, und, K, frames_per_pose, time.time())
+            stats = {}
+            obs = _grab_poses(cam, und, K, frames_per_pose, time.time(), stats)
             if len(obs) < 3:
-                log(f"  兩個 tag 同時看到的只有 {len(obs)} 張，這個姿態不用")
+                log(f"  兩個 tag 同時看到的只有 {len(obs)} 張，這個姿態不用({_why(stats, frames_per_pose)})")
                 continue
-            Ms = [handeye.compute_M(tp, ep) for tp, ep in obs]
-            M_list.append(handeye.average_poses([m[0] for m in Ms], [m[1] for m in Ms]))
+            try:
+                Ms = [handeye.compute_M(tp, ep) for tp, ep in obs]
+                M_list.append(handeye.average_poses([m[0] for m in Ms], [m[1] for m in Ms]))
+            except ValueError as e:      # 保險：單一姿態算壞了就跳過，不要讓整個校正失敗
+                log(f"  這個姿態的 tag 姿態算不出來，不用({e.__class__.__name__})")
+                continue
             q_list.append(robot.get_q())
         motion.interpolate_move(robot, home)
     if len(M_list) < 8:
@@ -220,13 +236,51 @@ def save_touch(r):
     store.save("table_touch.json", {k: r[k] for k in ("plane", "n", "mean_e_m", "rms_residual_m", "results")})
 
 
+def pixels_to_base_xy(px, K, camera_to_tag, tag_to_base):
+    """去畸變後畫面上的像素 (N,2) → 打到桌面(桌面 tag 的平面)的點，回傳底座座標 (N,2)。"""
+    from ..geometry import camera_to_base
+    px = np.atleast_2d(np.asarray(px, float))
+    R, t = camera_to_tag
+    d = np.column_stack([(px[:, 0] - K["cx"]) / K["fx"], (px[:, 1] - K["cy"]) / K["fy"], np.ones(len(px))])
+    n = np.asarray(R)[:, 2]                  # tag 平面的法向量(相機座標)
+    nd = d @ n
+    if np.any(np.abs(nd) < 1e-6):
+        raise ValueError("有一個點的視線跟桌面平行")
+    s = (np.asarray(t) @ n) / nd             # 視線 P = s·d 與平面 n·(P - t) = 0 的交點
+    if np.any(s <= 0):
+        raise ValueError("有一個點不在桌面上(在地平線以上)")
+    return camera_to_base(d * s[:, None], camera_to_tag, tag_to_base)[:, :2]
+
+
+def roi_from_points(xy):
+    """底座座標的點 → ROI。2 點 = 對角(不轉)；3 點以上 = 包住它們的最小矩形(可以轉)。"""
+    xy = np.asarray(xy, float)
+    if len(xy) < 2:
+        raise ValueError("至少要 2 個點")
+    if len(xy) == 2:
+        c, size, yaw = xy.mean(0), np.abs(xy[1] - xy[0]), 0.0
+    else:
+        (cx, cy), (w, h), ang = cv2.minAreaRect((xy * 1000).astype(np.float32))
+        while ang > 45:
+            ang, w, h = ang - 90, h, w
+        while ang <= -45:
+            ang, w, h = ang + 90, h, w
+        c, size, yaw = np.array([cx, cy]) / 1000, np.array([w, h]) / 1000, float(ang)
+    return {"enabled": True, "center_m": np.round(c, 3).tolist(), "size_m": np.round(size, 3).tolist(),
+            "yaw_deg": round(yaw, 1)}
+
+
 def roi_reach_warnings(roi):
-    """ROI 四個角離 pan 轉軸 > 28cm(往下夾的極限)就提醒。"""
+    """ROI 四個角離 pan 轉軸 > 28cm(往下夾的極限)，或太靠近底座，就提醒。"""
     out = []
     for c in store.roi_corners(roi):
         r = np.hypot(c[0] - config.PAN_AXIS_XY[0], c[1] - config.PAN_AXIS_XY[1])
         if r > config.VERTICAL_REACH_M:
             out.append(f"角 ({c[0] * 100:.0f},{c[1] * 100:.0f})cm 離轉軸 {r * 100:.0f}cm > 28cm")
+        elif r < config.ROI_MIN_RADIUS_M:
+            out.append(f"角 ({c[0] * 100:.0f},{c[1] * 100:.0f})cm 離轉軸只有 {r * 100:.0f}cm，太靠近手臂底座")
+    if min(roi["size_m"]) < 0.05:
+        out.append(f"ROI 只有 {roi['size_m'][0] * 100:.0f}×{roi['size_m'][1] * 100:.0f}cm，太小(單位是公尺嗎？)")
     return out
 
 
