@@ -13,6 +13,11 @@
   header nav button { background:none; border:0; color:#C9D2E3; font-size:14px; padding:6px 12px; cursor:pointer; border-radius:6px; }
   header nav button.on { background:#2A3A5C; color:#fff; }
   #status { margin-left:auto; font-size:12px; color:#C9D2E3; }
+  #pause { background:#F9A825; color:#111; border:0; font-weight:700; padding:8px 16px; border-radius:6px; cursor:pointer; margin-right:6px; }
+  #pause.on { background:#2E7D32; color:#fff; }
+  #finish { background:#455A64; color:#fff; border:0; font-weight:700; padding:8px 14px; border-radius:6px; cursor:pointer; margin-right:6px; }
+  #finish:disabled { opacity:.4; cursor:default; }
+  #finish.on { background:#1565C0; }
   #stop { background:#C62828; color:#fff; border:0; font-weight:700; padding:8px 16px; border-radius:6px; cursor:pointer; }
   main { display:grid; grid-template-columns: minmax(0,1fr) 380px; gap:14px; padding:14px; }
   section.tab { display:none; } section.tab.on { display:block; }
@@ -50,6 +55,8 @@
     <button data-tab="arm">手臂</button>
   </nav>
   <span id="status">連線中…</span>
+  <button id="finish" title="自動迴圈：目前這一個夾完就回待命停下，不中斷動作、不關扭力">做完這個就停</button>
+  <button id="pause" title="空白鍵">暫停</button>
   <button id="stop" title="Esc">立刻停止</button>
 </header>
 <main>
@@ -71,6 +78,11 @@
     <div class="card" id="rescard" style="display:none">
       <h2>2 · 分析結果</h2>
       <p class="why">左：SAM2 分割 + pick 順序(圈內數字) + 疊放箭頭(上 → 下)。中：高度圖(對齊後的單眼深度)。右：俯視圖(底座座標)。點圖放大。</p>
+      <div id="pvwrap" style="display:none;margin-bottom:8px">
+        <h3 style="margin:4px 0">夾法預覽 <span class="note">洋紅框 = 夾取時的夾爪、黃線 = 指尖下降路徑、紅點 = 夾取點、紅 X = 規劃不出來(原因在記錄)。不會動手臂。</span></h3>
+        <img class="view" id="r-pv" onclick="window.open(this.src)">
+        <div class="row"><button class="b ghost" onclick="post('/api/preview', {})">重新計算夾法預覽</button></div>
+      </div>
       <div class="grid3">
         <img id="r-ann" onclick="window.open(this.src)"><img id="r-hgt" onclick="window.open(this.src)"><img id="r-top" onclick="window.open(this.src)">
       </div>
@@ -85,9 +97,18 @@
       <div class="row"><button class="b acc" id="execbtn" onclick="execute()">執行這個夾取</button></div>
     </div>
     <div class="card">
+      <h2>夾取速度</h2>
+      <p class="why">只影響「執行這個夾取」和自動迴圈裡的搬運動作：轉手腕、移到安全高度、回待命；夾著東西搬到放置點那段最多 1×(跟原專題一樣，太快會甩掉)。垂直下降、上抬、夾爪閉合，以及所有校正(包含碰桌面校正)都維持原本的速度，碰撞與碰觸判斷不受影響。第一次加速建議從 1.25× 開始，手放在 Esc 上；夾著重的東西時快速搬運可能會甩掉。</p>
+      <div class="row"><input type="range" id="speed" min="0.5" max="2.5" step="0.25" value="1" style="width:260px">
+        <b id="speedv">1.00×</b><button class="b" onclick="setSpeed(1)">回到 1×</button></div>
+    </div>
+    <div class="card">
       <h2>自動夾取迴圈</h2>
       <p class="why">回待命 → 拍照 → 分析 → 夾 ROI 裡最上面且規劃得出來的 → 放到「夾到旁邊放開」→ 再來。ROI 清空、連續 3 次沒夾走、或按停止就結束。</p>
-      <div class="row">最多 <input type="number" id="automax" value="10" min="1"> 個 <button class="b acc" onclick="auto()">開始</button></div>
+      <div class="row">最多 <input type="number" id="automax" value="10" min="1"> 個 <button class="b acc" onclick="auto()">開始</button>
+        <label class="note"><input type="checkbox" id="autoconfirm"> 每次夾之前先暫停，讓我看夾法預覽再按「繼續」</label></div>
+      <p class="note">跑到一半可以按上面的「暫停」(或空白鍵)：手臂停在原地，再按一次「繼續」接著做。
+        「做完這個就停」：目前這一個照常夾完、放好，回待命後結束迴圈(扭力保持)。</p>
     </div>
   </section>
 
@@ -131,11 +152,19 @@
     </div>
     <div class="card">
       <h2>E · ROI(夾取範圍)</h2>
-      <p class="why">底座座標的矩形；分割、深度、pick order 看整張桌面，ROI 只決定「手臂夾哪些」。四個角最好都在紅色弧線(28cm)內。存了之後看操作分頁的即時畫面。</p>
-      <div class="row">中心 x <input type="number" step="0.005" id="roi-cx"> y <input type="number" step="0.005" id="roi-cy">
-        寬 <input type="number" step="0.005" id="roi-w"> 長 <input type="number" step="0.005" id="roi-h"> 轉 <input type="number" step="1" id="roi-yaw">°
+      <p class="why">底座座標的矩形；分割、深度、pick order 看整張桌面，ROI 只決定「手臂夾哪些」。四個角最好都在紅色弧線(28cm)內。</p>
+      <p class="note"><b>直接在畫面上點</b>：在桌面上依序點 ROI 的角(點 2 下 = 對角；點 3~4 下 = 可以斜的矩形)，
+        洋紅色框是預覽，下面的數字會自動填好，沒問題再按「存」。黃框 = 已存的 ROI。要先做完 webcam 自動校正，畫面裡要看得到桌面 tag。</p>
+      <div id="roiwrap" style="position:relative; cursor:crosshair">
+        <img class="view" id="roiimg" alt="webcam(點 ROI 的角)">
+        <div id="roidots" style="position:absolute; inset:0; pointer-events:none"></div>
+      </div>
+      <div class="row" style="margin-top:8px"><button class="b" onclick="roiClear()">清除點</button>
+        <span class="note" id="roimsg"></span></div>
+      <div class="row">中心 x <input type="number" step="0.5" id="roi-cx"> y <input type="number" step="0.5" id="roi-cy">
+        寬 <input type="number" step="0.5" id="roi-w"> 長 <input type="number" step="0.5" id="roi-h"> 轉 <input type="number" step="1" id="roi-yaw">°
         <label><input type="checkbox" id="roi-en" checked> 啟用</label> <button class="b acc" onclick="saveRoi()">存</button></div>
-      <p class="note">單位：公尺。底座座標：x 往前、y 往左。</p>
+      <p class="note">單位：公分。底座座標：x 往前、y 往左。</p>
     </div>
     <div class="card">
       <h2>F · 碰桌面校正</h2>
