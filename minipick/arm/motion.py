@@ -3,6 +3,7 @@
 interpolate_move     走到一個關節目標(每步 ≤ 6°、間隔 0.08s)，卡住就停
 follow_waypoints     沿一串密集路點走(直線下降用)，路點間補到 ≤ 2°，落後太多 = 被擋住 → 停
 move_gripper         夾爪慢慢開/關
+speed_params         搬運速度倍率 → (每步角度, 每步間隔)，只給執行夾取的搬運段用
 close_until_contact  夾爪每次關 0.5%，實際位置落後指令 2.5% = 碰到東西 → 再夾 5% 就停
 """
 from __future__ import annotations
@@ -12,6 +13,9 @@ import time
 import numpy as np
 
 from .. import config
+
+
+SAG_STALL_ITERS = 8
 
 
 def interpolate_move(robot, target, max_step=config.SLOW_STEP_DEG, delay=config.STEP_DELAY_S,
@@ -29,12 +33,28 @@ def interpolate_move(robot, target, max_step=config.SLOW_STEP_DEG, delay=config.
             best, stall = err, 0
         else:
             stall += 1
-            if stall >= stall_iters:
+            # 差距已經在重力下垂範圍內：等 8 步沒進步就當成到了(以前一律等 40 步，每段白等約 3 秒)
+            if stall >= (SAG_STALL_ITERS if err <= config.SAG_TOL_DEG else stall_iters):
                 j = config.ARM_JOINTS[int(np.abs(d).argmax())]
+                if err <= config.SAG_TOL_DEG:
+                    print(f"[motion] {j} 停在差 {err:.1f}°(重力下垂，當成到了)")
+                    return q, None
                 return q, f"{j} 卡在差 {err:.1f}°(被擋住或到極限)"
         robot.send(q + np.clip(d, -max_step, max_step))
         time.sleep(delay if not robot.fake else 0.0)
     return robot.get_q(), "沒有收斂"
+
+
+def speed_params(speed=config.PICK_SPEED_DEFAULT):
+    """速度倍率 → (max_step, delay)。1.0 剛好是預設的 SLOW_STEP_DEG / STEP_DELAY_S。
+
+    每步最多 MAX_RELATIVE_TARGET_DEG(LeRobot 也會擋這個值)，再快就縮短每步間隔，
+    所以關節空間的走法(每個關節等速、先到的先停)跟原本一樣，只是時間縮短。
+    """
+    s = float(np.clip(speed, config.PICK_SPEED_MIN, config.PICK_SPEED_MAX))
+    step = min(config.SLOW_STEP_DEG * s, config.MAX_RELATIVE_TARGET_DEG)
+    deg_per_s = config.SLOW_STEP_DEG / config.STEP_DELAY_S * s
+    return step, step / deg_per_s
 
 
 def densify(waypoints, step=config.FOLLOW_DENSE_STEP_DEG):

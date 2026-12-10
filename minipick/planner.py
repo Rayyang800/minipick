@@ -48,7 +48,8 @@ def object_points(scene, mask, obj, cell=0.003):
     import cv2
     m = cv2.erode(mask.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
     ys, xs = np.nonzero(m if m.sum() > 50 else mask)
-    return np.column_stack([scene.xy[ys, xs], scene.h[ys, xs]]).astype(float)
+    # height_fix_m：疊在上面、深度量太矮的物體(spatial.analyze 修正過的量)
+    return np.column_stack([scene.xy[ys, xs], scene.h[ys, xs] + obj.get("height_fix_m", 0.0)]).astype(float)
 
 
 def shape_of(P):
@@ -115,6 +116,11 @@ class Planner:
         """joint_bounds：robot.bounds()(馬達校正的行程)，IK 只在這個範圍裡找(留 1° 餘量)。"""
         self.arm = arm
         self.bounds = None if joint_bounds is None else (np.asarray(joint_bounds[0]) + 1, np.asarray(joint_bounds[1]) - 1)
+        if self.bounds is not None:
+            # wrist_roll 轉到快 ±180° 時，手腕上的線會被扭到、拉住(實測轉到 -150° 就卡住)：規劃只用 ±WRIST_ROLL_MAX_DEG
+            lo, hi = self.bounds[0].copy(), self.bounds[1].copy()
+            lo[4], hi[4] = max(lo[4], -config.WRIST_ROLL_MAX_DEG), min(hi[4], config.WRIST_ROLL_MAX_DEG)
+            self.bounds = (lo, hi)
         self.tb = tag_to_base
         self.gap_table = store.gripper_table() if gap_table is None else gap_table
 
@@ -136,7 +142,9 @@ class Planner:
         tilts = [0, 20, -20, 40, -40, 60]
         if top > 0.04:
             tilts += [90]
-        dirs = [("短軸", shp["short"], 0.15), ("長軸", shp["long"], 0.0), ("垂直手臂平面", side, 0.05)]
+        # 每個方向兩種擺法(夾爪轉 180°、固定 / 活動爪對調 = wrist_roll 差 180°)：一種轉到極限做不到時用另一種
+        dirs = [("短軸", shp["short"], 0.15), ("短軸", -shp["short"], 0.15), ("長軸", shp["long"], 0.0),
+                ("長軸", -shp["long"], 0.0), ("垂直手臂平面", side, 0.05), ("垂直手臂平面", -side, 0.05)]
         out = []
         for tilt in tilts:
             t = np.radians(tilt)
@@ -201,6 +209,18 @@ class Planner:
                 return False
         return self.gripper_table_clear(q, opening) >= 0.0009
 
+    def transit_clear(self, qa, qb, opening, P):
+        """照 motion.interpolate_move 的走法(每個關節同速、先到的先停)從 qa 走到 qb，
+        途中夾爪離 P(其他物體的點)和桌面最近的距離。走法跟速度倍率無關，所以 2° 一步模擬就好。"""
+        q, qb, out = np.asarray(qa, float), np.asarray(qb, float), np.inf
+        for _ in range(400):
+            d = qb - q
+            if np.abs(d).max() < 0.5:
+                break
+            q = q + np.clip(d, -2.0, 2.0)
+            out = min(out, min_clear(self.arm.fk(q), opening, P), self.gripper_table_clear(q, opening))
+        return out
+
     def plan(self, obj, scene, masks, all_objects, q_now, log=print):
         """回傳 plan dict 或 {'ok': False, 'why': ...}。"""
         fails = {}
@@ -216,7 +236,10 @@ class Planner:
                                        if len(P) and np.min(np.linalg.norm(P[:, :2] - shp["center"], axis=1)) < 0.10])
         safe_h = max(config.SAFE_MIN_M, near_top + config.SAFE_ABOVE_M)
 
-        for cand in self.candidates(shp, obj, support_top):
+        queue = self.candidates(shp, obj, support_top)
+        deferred = set()
+        while queue:
+            cand = queue.pop(0)
             tilted = cand["tilt"] != 0
             lower = config.FINGERTIP_MIN_TILTED_M if tilted else config.FINGERTIP_MIN_ON_TABLE_M
             if support_top is not None:
@@ -241,6 +264,24 @@ class Planner:
             q_grasp, pe, ae = self.solve(origin, cand["approach"], xaxis, q_now)
             if pe > config.IK_POS_TOL_M or ae > config.IK_ANGLE_TOL_DEG:
                 fails["IK 到不了"] = fails.get("IK 到不了", 0) + 1
+                continue
+            # 跟原專題一樣：兩種擺法(差 180°)挑 wrist_roll 轉得少的。這個要轉超過 90° 而另一種轉得少、
+            # 又在範圍內 → 先讓另一種(緊接在後面的對調版)試
+            roll_now, roll = float(np.asarray(q_now)[4]), float(q_grasp[4])
+            alt = roll - 180.0 if roll > 0 else roll + 180.0
+            key = (cand["tilt"], cand["dir"], cand["offset"])
+            at_limit = abs(roll) >= config.WRIST_ROLL_MAX_DEG - 0.5     # 被範圍卡住：夾爪方向會歪
+            if ((at_limit or (abs(roll - roll_now) > 90 and abs(alt - roll_now) < abs(roll - roll_now)
+                              and abs(alt) <= config.WRIST_ROLL_MAX_DEG)) and key not in deferred):
+                twin = next((k for k, c in enumerate(queue) if (c["tilt"], c["dir"], c["offset"]) == key), None)
+                if twin is not None:
+                    deferred.add(key)
+                    queue.insert(twin + 1, cand)
+                    continue
+            # 開合方向一定要對準(IK 的角度容許 15° 是給接近方向用的；開合方向歪了會夾到邊角或撞到)
+            jaw_err = np.degrees(np.arccos(np.clip(abs(float(self.arm.fk(q_grasp)[:3, 0] @ xaxis)), -1, 1)))
+            if jaw_err > config.JAW_ALIGN_TOL_DEG:
+                fails["手腕轉不到(開合方向會歪)"] = fails.get("手腕轉不到(開合方向會歪)", 0) + 1
                 continue
             # 桌面是斜的、斜著夾時活動爪比指尖低：夾爪最低點離桌 < 1mm 就整個沿接近方向往回提
             for _ in range(2):
@@ -274,6 +315,7 @@ class Planner:
                 if len(path) > 80:
                     ok = False
                     break
+            o_top = o.copy()              # 下降起點的夾爪原點
             if not ok:
                 fails["下降做不到"] = fails.get("下降做不到", 0) + 1
                 continue
@@ -301,12 +343,39 @@ class Planner:
             if len(lift) < 4:
                 fails["上抬做不到"] = fails.get("上抬做不到", 0) + 1
                 continue
+            # (6) 接近：快速的搬運只到「下降起點再往上至少 4cm」，最後這段沿夾取方向直線、用原速下來
+            #     (快速移動時重的關節會落後、實際路線比模擬的低；靠近物體的這段一定要慢)。
+            #     快速段途中不能掃到東西(包括要夾的這個)，不夠就再往上加，最多高 8cm。
+            allP = np.vstack([others, self.to_base(shp_P_rel)])
+            q_roll = np.r_[np.asarray(q_now, float)[:4], descent[0][4]]
+            pre, q_prev, o2, ok = [], descent[0], o_top.copy(), False
+            min_n = int(config.APPROACH_MIN_M / config.DESCENT_STEP_M)
+            for _ in range(int(0.08 / config.DESCENT_STEP_M)):
+                o2 = o2 - cand["approach"] * config.DESCENT_STEP_M
+                q, pe, ae = self.solve(o2, cand["approach"], xaxis, q_prev, local=True)
+                if pe > config.IK_POS_TOL_M or ae > config.IK_ANGLE_TOL_DEG or np.abs(q - q_prev).max() > config.MAX_RELATIVE_TARGET_DEG:
+                    break
+                pre.append(q)
+                q_prev = q
+                if len(pre) >= min_n and len(pre) % 2 == 0 and \
+                        self.transit_clear(q_roll, q, opening, allP) >= config.CLEAR_TRANSIT_M:
+                    ok = True
+                    break
+            if not ok:
+                if self.transit_clear(q_roll, descent[0], opening, allP) < config.CLEAR_TRANSIT_M:
+                    fails["移過去途中會掃到東西"] = fails.get("移過去途中會掃到東西", 0) + 1
+                    continue
+                pre = []                  # 往上延伸做不到(到手臂極限)，但直接移過去夠遠：照舊
+            pre = pre[::-1]               # 從高處往下到下降起點
+            if len(pre) > min_n:
+                log(f"[plan] #{obj['id']}：直接移過去會掃到東西，改從高 {len(pre) * config.DESCENT_STEP_M * 100:.0f}cm 處直線下來")
             log(f"[plan] #{obj['id']}：傾角 {cand['tilt']}°、沿{cand['dir']}夾、開口 {opening * 100:.1f}cm({pct:.0f}%)、"
                 f"指尖離桌 {tip_h * 100:.1f}cm、安全高度 {safe_h * 100:.0f}cm")
             return {"ok": True, "object_id": obj["id"], "tilt_deg": cand["tilt"], "jaw_dir": cand["dir"],
                     "opening_m": opening, "gripper_pct": pct, "tip_base_m": tip.tolist(),
                     "tip_above_table_m": tip_h, "safe_height_m": safe_h,
-                    "descent": [q.tolist() for q in descent], "lift": [q.tolist() for q in lift],
+                    "descent": [q.tolist() for q in descent],
+                    "pre_descent": [q.tolist() for q in pre], "lift": [q.tolist() for q in lift],
                     "q_grasp": q_grasp.tolist(), "object_top_m": shp["top"]}
         why = "、".join(f"{k} {v}" for k, v in sorted(fails.items(), key=lambda kv: -kv[1])) or "沒有候選"
         return {"ok": False, "why": why}

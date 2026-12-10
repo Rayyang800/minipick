@@ -1,5 +1,5 @@
 // minipick 前端：輪詢 /api/state，按鈕呼叫 API。
-let logN = 0, st = null, selId = null, slidersBuilt = false, lastResultKey = null;
+let gapFilled = false, logN = 0, st = null, selId = null, slidersBuilt = false, lastResultKey = null;
 const $ = (id) => document.getElementById(id);
 
 document.querySelectorAll('header nav button').forEach(b => b.onclick = () => {
@@ -8,6 +8,13 @@ document.querySelectorAll('header nav button').forEach(b => b.onclick = () => {
 });
 $('stop').onclick = () => post('/api/stop', {});
 document.addEventListener('keydown', e => { if (e.key === 'Escape') post('/api/stop', {}); });
+// 暫停 / 繼續(空白鍵；在輸入框裡打字時不算)
+function togglePause() { post('/api/pause', {on: !(st && st.paused)}); }
+$('pause').onclick = togglePause;
+$('finish').onclick = () => post('/api/auto/finish', {});
+document.addEventListener('keydown', e => {
+  if (e.key === ' ' && !/INPUT|TEXTAREA|SELECT|BUTTON/.test(document.activeElement.tagName)) { e.preventDefault(); togglePause(); }
+});
 
 async function post(url, body) {
   const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
@@ -23,16 +30,31 @@ async function loadImages() {
 }
 function run(image) { post('/api/run', image ? {image} : {}); }
 function plan(id) { selId = id; post('/api/plan', {id}); }
+// 夾取速度：存在瀏覽器裡，重新整理後保留
+function speed() { return +$('speed').value; }
+function setSpeed(v) {
+  $('speed').value = v;
+  $('speedv').textContent = (+$('speed').value).toFixed(2) + '×';
+  localStorage.setItem('minipick.speed', $('speed').value);
+}
+$('speed').oninput = () => setSpeed($('speed').value);
+setSpeed(localStorage.getItem('minipick.speed') || 1);
+function speedNote() { return speed() === 1 ? '' : `\n搬運速度 ${speed().toFixed(2)}×`; }
 function execute() {
   if (selId == null) return;
-  if (confirm(`手臂會去夾 #${selId}，確定？`)) post('/api/execute', {id: selId, confirm: true});
+  if (confirm(`手臂會去夾 #${selId}，確定？${speedNote()}`)) post('/api/execute', {id: selId, confirm: true, speed: speed()});
 }
-function auto() { if (confirm('開始自動夾取迴圈？(Esc / 立刻停止 可以中斷)')) post('/api/auto', {confirm: true, max: +$('automax').value}); }
+function auto() {
+  if (confirm(`開始自動夾取迴圈？(Esc / 立刻停止 可以中斷)${speedNote()}`))
+    post('/api/auto', {confirm: true, max: +$('automax').value, speed: speed(), confirm_each: $('autoconfirm').checked});
+}
 async function charucoShot() { const j = await post('/api/charuco/shot', {}); if (j.n) $('charn').textContent = j.n + ' 張'; }
 function saveGap() { post('/api/gripper_table', {points: [[0, +$('g0').value], [25, +$('g25').value], [50, +$('g50').value]]}); }
 function saveRoi() {
-  post('/api/roi', {enabled: $('roi-en').checked, center_m: [+$('roi-cx').value, +$('roi-cy').value],
-                    size_m: [+$('roi-w').value, +$('roi-h').value], yaw_deg: +$('roi-yaw').value})
+  // 欄位是公分，API 是公尺
+  post('/api/roi', {enabled: $('roi-en').checked, center_m: [$('roi-cx').value / 100, $('roi-cy').value / 100],
+                    size_m: [$('roi-w').value / 100, $('roi-h').value / 100], yaw_deg: +$('roi-yaw').value})
+    .then(j => { roiPts = []; drawRoiDots(); $('roimsg').textContent = (j.warnings || []).join('；') || (j.ok ? '已存' : ''); })
     .then(j => j.warnings && j.warnings.length && alert('注意：\n' + j.warnings.join('\n')));
 }
 function savePose(note) { post('/api/pose/save', {note}); }
@@ -62,6 +84,10 @@ function renderResult() {
     $('r-ann').src = `/api/result/annotated.jpg?t=${t}`; $('r-hgt').src = `/api/result/height.jpg?t=${t}`;
     $('r-top').src = `/api/result/top_view.jpg?t=${t}`;
     lastResultKey = key; loadImages();
+  }
+  $('pvwrap').style.display = st.preview_t ? '' : 'none';
+  if (st.preview_t && $('r-pv').dataset.t !== String(st.preview_t)) {
+    $('r-pv').src = `/api/result/grasp_preview.jpg?t=${st.preview_t}`; $('r-pv').dataset.t = String(st.preview_t);
   }
   const da = r.depth_align;
   $('r-sum').textContent = `pick order：${r.pick_order.join(' → ')}　｜　深度對齊：桌面 inlier ${(da.table_inlier_frac * 100).toFixed(0)}%、` +
@@ -97,15 +123,22 @@ async function poll() {
       el.textContent += st.logs.join('\n') + '\n'; logN = st.log_n;
       if (atBottom) el.scrollTop = el.scrollHeight;
     }
-    $('status').textContent = (st.job ? `執行中：${st.job}` : '待命') + (st.fake_arm ? '　｜　假手臂' : '　｜　SO-101 已連線') +
+    $('finish').disabled = st.job !== '自動夾取' || st.auto_finish;
+    $('finish').classList.toggle('on', !!st.auto_finish);
+    $('finish').textContent = st.auto_finish ? '這個做完就停…' : '做完這個就停';
+    $('pause').textContent = st.paused ? '繼續' : '暫停'; $('pause').classList.toggle('on', !!st.paused);
+    $('status').textContent = (st.paused ? '⏸ 暫停中　' : '') + (st.job ? `執行中：${st.job}` : '待命') + (st.fake_arm ? '　｜　假手臂' : '　｜　SO-101 已連線') +
       (st.camera ? '' : '　｜　沒有 webcam');
     $('calibstate').innerHTML = Object.entries(st.calib).map(([k, v]) =>
       `<span class="pill ${v ? 'ok' : 'no'}">${v ? '✓' : '✗'} ${k}</span>`).join('');
     $('charn').textContent = st.charuco_n + ' 張';
     if (st.q && !slidersBuilt) buildSliders();
+    if (st.gap_table && !gapFilled) {     // 夾爪開口表欄位顯示目前在用的值(公尺 → mm)
+      const mm = (pct) => { const r = st.gap_table.find(x => x[0] === pct); return r ? +(r[1] * 1000).toFixed(1) : ''; };
+      $('g0').value = mm(0); $('g25').value = mm(25); $('g50').value = mm(50); gapFilled = true;
+    }
     if (st.roi && st.roi.center_m && !$('roi-cx').value) {
-      $('roi-cx').value = st.roi.center_m[0]; $('roi-cy').value = st.roi.center_m[1];
-      $('roi-w').value = st.roi.size_m[0]; $('roi-h').value = st.roi.size_m[1]; $('roi-yaw').value = st.roi.yaw_deg || 0;
+      fillRoi(st.roi);
       $('roi-en').checked = !!st.roi.enabled;
     }
     $('posetab').innerHTML = st.poses.map((p, i) => `<tr><td>${p.note}</td><td class="note">${st.joints.map(j => p.joints_deg[j].toFixed(0)).join(', ')}</td>
@@ -116,6 +149,44 @@ async function poll() {
     if (st.has_result) renderResult();
   } catch (e) { $('status').textContent = '跟伺服器斷線'; }
   setTimeout(poll, 700);
+}
+
+// ── ROI：在即時畫面上點角 ──
+let roiPts = [];
+const cm = (m) => +(m * 100).toFixed(1);
+function fillRoi(r) {
+  $('roi-cx').value = cm(r.center_m[0]); $('roi-cy').value = cm(r.center_m[1]);
+  $('roi-w').value = cm(r.size_m[0]); $('roi-h').value = cm(r.size_m[1]); $('roi-yaw').value = r.yaw_deg || 0;
+}
+function drawRoiDots() {
+  $('roidots').innerHTML = roiPts.map((p, i) =>
+    `<div style="position:absolute; left:${p[0] * 100}%; top:${p[1] * 100}%; transform:translate(-50%,-50%);
+      width:16px; height:16px; border-radius:8px; background:#FF00FF; color:#fff; font:bold 11px/16px sans-serif;
+      text-align:center; box-shadow:0 0 0 2px #fff">${i + 1}</div>`).join('');
+}
+async function roiUpdate() {
+  drawRoiDots();
+  if (roiPts.length < 2) { $('roimsg').textContent = roiPts.length ? '再點一個角' : ''; return; }
+  const j = await post('/api/roi/from_pixels', {points: roiPts});
+  if (j.roi) {
+    fillRoi(j.roi); $('roi-en').checked = true;
+    $('roimsg').textContent = `預覽 ${cm(j.roi.size_m[0])}×${cm(j.roi.size_m[1])}cm` +
+      ((j.warnings || []).length ? '；注意：' + j.warnings.join('；') : '，沒問題就按「存」');
+  }
+}
+function roiClear() { roiPts = []; post('/api/roi/from_pixels', {points: []}); drawRoiDots(); $('roimsg').textContent = ''; }
+$('roiimg').addEventListener('click', e => {
+  const r = e.target.getBoundingClientRect();
+  if (roiPts.length >= 4) roiPts = [];
+  roiPts.push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]);
+  roiUpdate();
+});
+function roiLoop() {     // 校正分頁開著時更新 ROI 用的即時畫面
+  const img = $('roiimg');
+  if ($('tab-cal') && $('tab-cal').classList.contains('on') && st && st.camera) {
+    const n = new Image(); n.onload = () => { img.src = n.src; setTimeout(roiLoop, 250); };
+    n.onerror = () => setTimeout(roiLoop, 1000); n.src = '/api/live.jpg?t=' + Date.now();
+  } else setTimeout(roiLoop, 600);
 }
 
 function liveLoop() {
@@ -131,4 +202,4 @@ function liveLoop() {
   else $('chimg').style.display = 'none';
 }
 
-loadImages(); poll(); liveLoop();
+loadImages(); poll(); liveLoop(); roiLoop();

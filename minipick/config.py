@@ -16,12 +16,15 @@ HOME = Path(os.environ.get("MINIPICK_HOME", REPO_DIR / "workspace")).resolve()
 CALIB_DIR = HOME / "calibration"
 CAPTURE_DIR = HOME / "captures"
 RESULT_DIR = HOME / "results"
+LOG_DIR = HOME / "logs"          # 網頁記錄每天一個檔(伺服器關掉後還查得到)
 CHECKPOINT_DIR = Path(os.environ.get("MINIPICK_CKPT", REPO_DIR / "checkpoints"))
 
 # ── 硬體 ────────────────────────────────────────────────────────────────
-SERIAL_PORT = os.environ.get("SO101_PORT", "/dev/ttyACM0")
+SERIAL_PORT = os.environ.get("SO101_PORT", "")                   # 空字串 = 自動找(見 arm/robot.py 的 arm_port_candidates)
 ROBOT_ID = os.environ.get("SO101_ROBOT_ID", "main_follower")   # LeRobot 馬達校正檔的名字
 WEBCAM = os.environ.get("MINIPICK_WEBCAM", "")                 # 空字串 = 自動找；也可以填 /dev/video2 或名稱片段
+# 自動找相機時優先用外接 webcam；名字含這些字的(筆電內建鏡頭)排最後
+BUILTIN_CAMERA_WORDS = ("integrated", "internal", "built-in", "builtin", "facetime", "laptop")
 WEBCAM_SIZE = (1920, 1080)
 
 URDF_PATH = PKG_DIR / "assets" / "so101_new_calib.urdf"
@@ -81,6 +84,7 @@ FINGER_BOX = (0.027, 0.026, 0.060)    # 單根手指的盒子(x 厚、y 寬、z 
 GRIPPER_BODY_BOX = (0.060, 0.050, 0.060)
 
 # ── 夾取規劃 ────────────────────────────────────────────────────────────
+ROI_MIN_RADIUS_M = 0.10              # ROI 的角離 pan 轉軸太近 = 壓到手臂底座(只提醒)
 VERTICAL_REACH_M = 0.28               # 夾爪朝正下、指尖到桌面的極限(離 pan 轉軸)
 TILTS_DEG = [0, 20, 40, 60]
 FINGERTIP_MIN_ON_TABLE_M = 0.002
@@ -102,8 +106,30 @@ IK_ANGLE_TOL_DEG = 15.0
 # ── 運動 ────────────────────────────────────────────────────────────────
 SLOW_STEP_DEG = 6.0
 STEP_DELAY_S = 0.08
+# 夾取搬運速度倍率(網頁「夾取速度」)。1.0 = 上面的 6° / 0.08s。只用在執行夾取的搬運段，
+# 垂直下降、上抬、夾爪閉合和所有校正(包含碰桌面)一律用原本的速度。
+PICK_SPEED_DEFAULT = 1.0
+PICK_SPEED_MIN = 0.5
+PICK_SPEED_MAX = 2.5
 FOLLOW_DENSE_STEP_DEG = 2.0
 MAX_RELATIVE_TARGET_DEG = 8.0
+# 承受重力的關節位置 P 增益(跟原專題 config.ARM_P_COEFFICIENT 一樣)。LeRobot 連線時的 configure()
+# 會把全部馬達寫回 16，手臂往前伸時 elbow / shoulder 會下垂 2~3°、被當成「卡住」→ 連線後再寫回這幾個值。
+ARM_P_COEFFICIENT = {"shoulder_lift": 32, "elbow_flex": 24, "wrist_roll": 32}
+# 壓在別的物體上面的東西，頂部至少比下面那個的頂高這麼多(單眼深度常把疊在上面的盒子量得太矮)
+STACKED_MIN_THICK_M = 0.02
+# 小步走「沒進步」時差距在這個角度以內 = 重力下垂(P 控制沒有積分，伸長時差 0.5~2°)，當成到了繼續；
+# 原專題 safety.interpolate_move 也是只印警告不中止。超過這個才當成被擋住。
+SAG_TOL_DEG = 3.0
+# 夾著東西搬運時的速度上限(速度滑桿再快也不超過；原專題搬運一律用慢速)
+CARRY_SPEED_MAX = 1.0
+# 移到下降起點(第 3 步)的途中，夾爪離其他物體 / 桌面至少要這麼遠
+CLEAR_TRANSIT_M = 0.02
+# 下降起點上面這一段(公尺)一定用原速沿夾取方向直線下來；快速搬運只到這段的頂端
+APPROACH_MIN_M = 0.04
+# wrist_roll 規劃時最多轉到 ±這麼多度(再過去手腕上的線會被扭到拉住，實測 -150° 就卡住)
+WRIST_ROLL_MAX_DEG = 140.0
+JAW_ALIGN_TOL_DEG = 5.0                # 夾取姿態的開合方向最多歪這麼多
 WORKSPACE_MIN = (-0.30, -0.30, 0.0)
 WORKSPACE_MAX = (0.35, 0.30, 0.35)
 
@@ -115,5 +141,5 @@ TOUCH_MAX_BELOW_M = 0.045
 
 
 def ensure_dirs():
-    for d in (CALIB_DIR, CAPTURE_DIR, RESULT_DIR):
+    for d in (CALIB_DIR, CAPTURE_DIR, RESULT_DIR, LOG_DIR):
         d.mkdir(parents=True, exist_ok=True)

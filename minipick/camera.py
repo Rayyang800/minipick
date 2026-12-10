@@ -12,13 +12,65 @@ from . import config
 from .calib import store
 
 
-def find_webcam():
+def list_webcams():
+    """[(/dev/videoN, 名字)]，只列真的能拍照的節點(每台 USB 相機的 index 0；index 1 是 metadata)。"""
+    out = []
+    for d in sorted(glob.glob("/sys/class/video4linux/video*"), key=lambda p: int(p.rsplit("video", 1)[1])):
+        try:
+            name = open(f"{d}/name").read().strip()
+            idx = int(open(f"{d}/index").read().strip() or 0)
+        except OSError:
+            continue
+        if idx == 0:
+            out.append(("/dev/" + d.rsplit("/", 1)[1], name))
+    return out
+
+
+def webcam_candidates():
+    """依優先順序排好的相機清單。
+
+    1. MINIPICK_WEBCAM=/dev/videoN → 只用它
+    2. MINIPICK_WEBCAM=名稱片段 → 名字含它的
+    3. 自動：內參檔記錄的相機名(例如 PW310P) > 外接相機 > 筆電內建鏡頭
+    """
     if config.WEBCAM.startswith("/dev/"):
-        return config.WEBCAM
-    for dev in sorted(glob.glob("/dev/v4l/by-id/*-video-index0")):
-        if not config.WEBCAM or config.WEBCAM.lower() in dev.lower():
-            return dev
-    return 0
+        return [(config.WEBCAM, config.WEBCAM)]
+    cams = list_webcams()
+    if config.WEBCAM:
+        return [c for c in cams if config.WEBCAM.lower() in c[1].lower()]
+    want = (store.intrinsics_camera_name() or "").lower()
+
+    def rank(c):
+        n = c[1].lower()
+        return (0 if want and want in n else 1, 1 if any(w in n for w in config.BUILTIN_CAMERA_WORDS) else 0)
+    return sorted(cams, key=rank)
+
+
+def open_webcam(log=print):
+    """照 webcam_candidates 的順序一台一台試，第一台真的讀得到畫面的就用。"""
+    cands = webcam_candidates()
+    if not cands:
+        raise RuntimeError("找不到 webcam" + (f"(MINIPICK_WEBCAM={config.WEBCAM})" if config.WEBCAM else ""))
+    errs = []
+    for dev, name in cands:
+        try:
+            cam = Webcam(dev)
+            cam.read(timeout=3.0)
+            log(f"[相機] 使用 {dev}({name})" + ("" if config.WEBCAM else "，自動偵測"))
+            cam.device, cam.name = dev, name
+            return cam
+        except Exception as e:
+            errs.append(f"{dev}({name})：{e}")
+            try:
+                cam.close()
+            except Exception:
+                pass
+    raise RuntimeError("相機都打不開：" + "；".join(errs))
+
+
+def find_webcam():
+    c = webcam_candidates()
+    return c[0][0] if c else 0
 
 
 class Webcam:

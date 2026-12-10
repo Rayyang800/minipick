@@ -21,6 +21,7 @@ MAX_RAISED_M, MAX_XY_M = 0.30, 0.60
 BIG_MASK_FRAC = 0.05
 MIN_BLOB_PX_AT_50CM = 900
 MAX_PROPOSALS = 12
+NEAR_REACH_M = 0.40          # 離底座這麼近的凸起優先補分割(遠處背景的大凸起不要搶掉名額)
 DENSE_MAX_POINTS = 48
 
 
@@ -100,11 +101,13 @@ def find_blobs(scene, existing_masks, arm=None):
             x0, y0, wb, hb = st[i, :4]
             if x0 <= 3 or y0 <= 3 or x0 + wb >= W - 3 or y0 + hb >= H - 3:
                 continue
-            if any((comp & b).sum() > 0.8 * max(comp.sum(), b.sum()) for _, b in blobs):
+            if any((comp & b).sum() > 0.8 * max(comp.sum(), b.sum()) for _, _, b in blobs):
                 continue
-            blobs.append((int(st[i, cv2.CC_STAT_AREA]), comp))
-    blobs.sort(key=lambda b: -b[0])
-    return [b for _, b in blobs[:MAX_PROPOSALS]], h_rel
+            reach = float(np.hypot(*np.median(hit_xy[comp], 0)))
+            blobs.append((reach > NEAR_REACH_M, int(st[i, cv2.CC_STAT_AREA]), comp))
+    # 手臂搆得到的先(同一組裡大的先)：以前只照面積排，桌上被壓住、露出一小角的盒子會被背景擠掉
+    blobs.sort(key=lambda b: (b[0], -b[1]))
+    return [b for _, _, b in blobs[:MAX_PROPOSALS]], h_rel
 
 
 def dense_masks(pred, sc, H, W, comp, taken_masks):

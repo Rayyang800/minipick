@@ -26,9 +26,10 @@ from ..arm.robot import Abort, connect
 from ..calib import gripper as gripper_calib
 from ..calib import intrinsics as intr_calib
 from ..calib import store, workflows
-from ..camera import Undistorter, Webcam
+from ..camera import Undistorter, open_webcam
 from ..kinematics import ArmModel
 from ..planner import Planner
+from .. import preview as grasp_preview
 
 STATIC = Path(__file__).resolve().parent / "static"
 app = Flask(__name__, static_folder=None)
@@ -45,6 +46,9 @@ class State:
     pending = None          # 校正結果(等使用者按「存」)
     charuco: list = []      # 內參校正拍的灰階照片
     auto_stop = False
+    auto_finish = False     # 「做完這個就停」：目前這一個夾完(或失敗)後回待命、結束迴圈，扭力保持
+    roi_preview = None      # 在畫面上點出來、還沒存的 ROI(即時畫面用洋紅色畫)
+    preview_t = 0.0         # 夾法預覽圖最後更新的時間(網頁用來重新載入)
 
 
 S = State()
@@ -53,6 +57,11 @@ S = State()
 def log(msg):
     line = f"{time.strftime('%H:%M:%S')} {msg}"
     print(line)
+    try:                                    # 每天一個記錄檔：伺服器關掉後還查得到
+        with open(config.LOG_DIR / time.strftime("minipick_%Y%m%d.log"), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
     S.logs.append(line)
     del S.logs[:-400]
 
@@ -128,13 +137,33 @@ def api_state():
           "q": r.get_q().tolist() if r else None, "gripper": r.get_gripper() if r else None,
           "bounds": [b.tolist() for b in r.bounds()] if r else None, "joints": config.ARM_JOINTS,
           "poses": store.load("saved_poses.json", default={"poses": []})["poses"],
-          "roi": store.roi(), "pending": tojson({k: v for k, v in (S.pending or {}).items() if k not in ("X", "Y")}),
-          "has_result": S.result is not None}
+          "roi": store.roi(), "gap_table": store.gripper_table().tolist(), "pending": tojson({k: v for k, v in (S.pending or {}).items() if k not in ("X", "Y")}),
+          "has_result": S.result is not None, "paused": bool(r and r.paused),
+          "auto_finish": S.auto_finish and S.job == "自動夾取"}
     if S.result is not None:
         st["result"] = tojson({k: v for k, v in S.result.items() if not k.startswith("_")})
         st["plans"] = tojson({k: {kk: vv for kk, vv in p.items() if kk not in ("descent", "lift")}
                               for k, p in S.plans.items()})
+        st["preview_t"] = S.preview_t
     return jsonify(st)
+
+
+@app.post("/api/pause")
+def api_pause():
+    """暫停 / 繼續：手臂停在原地(扭力保持)，自動迴圈也停在下一步之前。"""
+    on = bool((request.get_json(silent=True) or {}).get("on", True))
+    if S.robot:
+        S.robot.set_pause(on)
+    log("[暫停] 手臂停在原地，按「繼續」接著做" if on else "[暫停] 繼續")
+    return jsonify({"ok": True, "paused": on})
+
+
+@app.post("/api/auto/finish")
+def api_auto_finish():
+    """自動迴圈：做完目前這一個就回待命停下(不關扭力、不中斷正在做的動作)。"""
+    S.auto_finish = True
+    log("[自動] 收到「做完這個就停」：這一個做完會回待命停下")
+    return jsonify({"ok": True})
 
 
 @app.post("/api/stop")
@@ -181,10 +210,11 @@ def overlay(img, K):
             Pc = ((P - tb[1]) @ tb[0]) @ R_ct.T + t_ct
             return np.stack([K["fx"] * Pc[:, 0] / Pc[:, 2] + K["cx"], K["fy"] * Pc[:, 1] / Pc[:, 2] + K["cy"]], 1)
         r = store.roi()
-        if r.get("enabled"):
-            c = store.roi_corners(r)
-            z = [workflows.table_height_at(x, y, tb) for x, y in c]
-            cv2.polylines(img, [to_px(np.column_stack([c, z])).astype(np.int32)], True, (0, 220, 255), 2)
+        for roi, col in ((r if r.get("enabled") else None, (0, 220, 255)), (S.roi_preview, (255, 0, 255))):
+            if roi:
+                c = store.roi_corners(roi)
+                z = [workflows.table_height_at(x, y, tb) for x, y in c]
+                cv2.polylines(img, [to_px(np.column_stack([c, z])).astype(np.int32)], True, col, 3)
         # 28cm 往下夾極限的圓弧
         a = np.radians(np.arange(-90, 91, 3))
         arc = np.column_stack([config.PAN_AXIS_XY[0] + config.VERTICAL_REACH_M * np.cos(a),
@@ -237,18 +267,56 @@ def api_run():
         S.result = pipeline.run(image, joints=joints, log=log)
         S.result["_name"] = Path(image).stem
         S.plans = {}
+        if S.robot is not None:          # 跟原專題一樣：分析完直接算夾法預覽
+            plan_all()
     return run_job("分析", job)
 
 
 @app.get("/api/result/<name>")
 def api_result_img(name):
-    if S.result is None or name not in ("annotated.jpg", "height.jpg", "top_view.jpg"):
+    if S.result is None or name not in ("annotated.jpg", "height.jpg", "top_view.jpg", "grasp_preview.jpg"):
         return "", 404
     return send_file(config.RESULT_DIR / S.result["_name"] / name)
 
 
 def make_planner():
     return Planner(ArmModel.from_calibration(), store.tag_to_base(), store.gripper_table(), S.robot.bounds())
+
+
+def render_preview(highlight=None):
+    """把 S.plans 畫成 results/<名>/grasp_preview.jpg。"""
+    r = S.result
+    d = config.RESULT_DIR / r["_name"]
+    base = cv2.imread(str(d / "annotated.jpg"))
+    if base is None:
+        return
+    img = grasp_preview.render(base, r, S.plans, ArmModel.from_calibration(), highlight=highlight)
+    cv2.imwrite(str(d / "grasp_preview.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    S.preview_t = time.time()
+
+
+def plan_all(log=log):
+    """夾法預覽：pick order 裡每個物體規劃一次(不動手臂)，結果存進 S.plans，畫預覽圖。"""
+    r, planner, q = S.result, make_planner(), S.robot.get_q()
+    S.plans = {}
+    for o in r["objects"]:
+        if o["supports"]:
+            S.plans[o["id"]] = {"ok": False, "why": "上面還壓著 " + "、".join(f"#{a}" for a in o["supports"]) + "，要先夾上面的"}
+            continue
+        p = planner.plan(o, r["_scene"], r["_masks"], r["objects"], q, log=lambda *_: None)
+        p["_t"], p["_q_at_plan"] = time.time(), q.tolist()
+        S.plans[o["id"]] = p
+    render_preview()
+    ok = [k for k, p in S.plans.items() if p.get("ok")]
+    log(f"[夾法預覽] {len(ok)}/{len(S.plans)} 個規劃得出來" +
+        "".join(f"；#{k} {p['why']}" for k, p in S.plans.items() if not p.get("ok")))
+
+
+@app.post("/api/preview")
+def api_preview():
+    if S.result is None:
+        return jsonify({"error": "先分析一張照片"}), 400
+    return run_job("夾法預覽", plan_all)
 
 
 @app.post("/api/plan")
@@ -264,6 +332,7 @@ def api_plan():
         S.plans[oid] = p
         if not p["ok"]:
             log(f"[規劃] #{oid} 規劃不出來：{p['why']}")
+        render_preview(highlight=oid)
     return run_job("規劃", job)
 
 
@@ -286,18 +355,30 @@ def api_plan_preview(oid):
     return jpeg(cv2.resize(img, (1280, 720)))
 
 
+def pick_speed(body):
+    """網頁「夾取速度」滑桿的值；沒給或格式不對就用預設，超出範圍就夾到範圍內。"""
+    try:
+        s = float(body.get("speed", config.PICK_SPEED_DEFAULT))
+    except (TypeError, ValueError):
+        s = config.PICK_SPEED_DEFAULT
+    if not np.isfinite(s):
+        s = config.PICK_SPEED_DEFAULT
+    return float(np.clip(s, config.PICK_SPEED_MIN, config.PICK_SPEED_MAX))
+
+
 @app.post("/api/execute")
 def api_execute():
     bad = need_confirm()
     if bad:
         return bad
-    oid = int(request.get_json()["id"])
+    body = request.get_json()
+    oid, speed = int(body["id"]), pick_speed(body)
     p = S.plans.get(oid)
     if not p or not p.get("ok"):
         return jsonify({"error": "這個物體還沒有成功的規劃"}), 400
 
     def job():
-        ok, msg = executor.execute(S.robot, p, log=log)
+        ok, msg = executor.execute(S.robot, p, log=log, speed=speed)
         log(f"[執行] #{oid}：{msg}")
         S.plans.pop(oid, None)
     return run_job("執行", job)
@@ -308,10 +389,15 @@ def api_auto():
     bad = need_confirm()
     if bad:
         return bad
-    max_n = int(request.get_json().get("max", 10))
+    body = request.get_json()
+    max_n, speed = int(body.get("max", 10)), pick_speed(body)
+    confirm_each = bool(body.get("confirm_each"))
+    step, delay = motion.speed_params(speed)
 
     def job():
-        S.auto_stop = False
+        S.auto_stop = S.auto_finish = False
+        S.robot.clear_abort()
+        S.robot.set_pause(False)
         if not store.roi().get("enabled"):
             raise RuntimeError("先在校正分頁設定並啟用 ROI")
         home = store.saved_pose("初始")
@@ -319,8 +405,10 @@ def api_auto():
             raise RuntimeError("先存「初始」和「夾到旁邊放開」兩個姿態")
         fails, last_xy, done = {}, None, 0
         from ..vision import pipeline
-        while done < max_n and not S.auto_stop:
-            motion.interpolate_move(S.robot, [home["joints_deg"][j] for j in config.ARM_JOINTS])
+        while done < max_n and not S.auto_stop and not S.auto_finish:
+            S.robot.check_abort()           # 暫停中就在這裡等；按停止就結束
+            motion.interpolate_move(S.robot, [home["joints_deg"][j] for j in config.ARM_JOINTS],
+                                    max_step=step, delay=delay)
             time.sleep(0.5)
             img = frame_bgr()
             path = str(config.CAPTURE_DIR / time.strftime("auto_%Y%m%d_%H%M%S.jpg"))
@@ -346,7 +434,13 @@ def api_auto():
                     log(f"[自動] #{o['id']} 規劃不出來：{p['why']}")
                     continue
                 p["_t"], p["_q_at_plan"] = time.time(), S.robot.get_q().tolist()
-                ok, msg = executor.execute(S.robot, p, log=log)
+                S.plans = {o["id"]: p}
+                render_preview(highlight=o["id"])
+                if confirm_each:
+                    log(f"[自動] #{o['id']} 的夾法預覽好了(分析結果卡片)。按「繼續」執行，「立刻停止」取消")
+                    S.robot.set_pause(True)
+                    S.robot.check_abort()
+                ok, msg = executor.execute(S.robot, p, log=log, speed=speed)
                 log(f"[自動] #{o['id']}：{msg}")
                 if not ok and "滑掉" not in msg:
                     raise RuntimeError(msg)
@@ -355,6 +449,9 @@ def api_auto():
                 break
             if not picked:
                 raise RuntimeError("ROI 裡的物體都規劃不出來")
+        if S.auto_finish:
+            motion.interpolate_move(S.robot, [home["joints_deg"][j] for j in config.ARM_JOINTS], max_step=step, delay=delay)
+            log("[自動] 這一個做完了，已回待命停下(扭力保持)")
         log("[自動] 結束")
     return run_job("自動夾取", job)
 
@@ -439,7 +536,7 @@ def api_charuco_shot():
 def api_charuco_calibrate():
     def job():
         r = intr_calib.calibrate(S.charuco)
-        store.save_intrinsics(r["K"], r["dist"], r["size"], r["rms"])
+        store.save_intrinsics(r["K"], r["dist"], r["size"], r["rms"], camera_name=getattr(S.cam, "name", None))
         S.und = Undistorter()
         log(f"[內參] {r['n']} 張，重投影誤差 RMS {r['rms']:.3f}px(< 0.5 很好，> 1 要重拍)，已存")
         S.charuco = []
@@ -511,10 +608,38 @@ def api_roi():
     r = {"enabled": bool(r.get("enabled", True)), "center_m": [float(v) for v in r["center_m"]],
          "size_m": [float(v) for v in r["size_m"]], "yaw_deg": float(r.get("yaw_deg", 0))}
     store.save("table_roi.json", r)
+    S.roi_preview = None
     warn = workflows.roi_reach_warnings(r)
     for w in warn:
         log(f"[ROI] 注意：{w}")
     return jsonify({"ok": True, "warnings": warn})
+
+
+@app.post("/api/roi/from_pixels")
+def api_roi_from_pixels():
+    """網頁上在即時畫面點的角(0~1 的相對位置) → 建議的 ROI(還沒存，畫成洋紅色給人看)。"""
+    pts = (request.get_json() or {}).get("points") or []
+    if not pts:
+        S.roi_preview = None
+        return jsonify({"ok": True})
+    tb = store.tag_to_base()
+    if tb is None:
+        return jsonify({"error": "先做 webcam 自動校正(或快捷校正)，才知道畫面上的點在底座的哪裡"}), 400
+    try:
+        img = frame_bgr()
+        K = current_K()
+        tag = tags.detect_table_tag(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), K)
+        if tag is None:
+            return jsonify({"error": "現在畫面裡看不到桌面 tag(id 0)"}), 400
+        h, w = img.shape[:2]
+        px = np.asarray(pts, float) * [w, h]
+        xy = workflows.pixels_to_base_xy(px, K, tag[:2], tb)
+        r = workflows.roi_from_points(xy)
+    except (ValueError, RuntimeError) as e:
+        return jsonify({"error": str(e)}), 400
+    S.roi_preview = r
+    return jsonify({"ok": True, "roi": r, "points_base_m": np.round(xy, 3).tolist(),
+                    "warnings": workflows.roi_reach_warnings(r)})
 
 
 @app.post("/api/install_samples")
@@ -531,15 +656,25 @@ def main():
     ap.add_argument("--no-camera", action="store_true", help="不開 webcam(只能分析範例照片)")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--use-original", nargs="?", const="", metavar="原專題資料夾",
+                    help="整套校正直接用原專題的：內參、夾爪開口表、初始 / 放置姿態、關節零點、夾爪 tag、"
+                         "桌面 tag → 底座、碰桌面、ROI，加上 LeRobot 馬達校正(有警告)。給資料夾就從那裡讀(只讀)，"
+                         "不給就用 repo 內附的 samples/calibration(同一份，clone 下來就能用)。之後在 minipick 裡重做過的會保留")
+    ap.add_argument("--force-original", action="store_true", help="跟 --use-original 一起用：重做過的也全部蓋回原專題的")
     a = ap.parse_args()
     config.ensure_dirs()
     if store.tag_to_base() is None and a.no_arm:
         store.install_samples()
         log("[設定] 工作資料夾沒有校正檔，先放入範例校正(離線 demo 用)")
+    if a.use_original is not None:
+        try:
+            store.use_original(a.use_original or None, log=log, force=a.force_original)
+        except FileNotFoundError as e:
+            raise SystemExit(f"--use-original：{e}")
     S.robot = connect(a.no_arm, log=log)
     if not a.no_camera:
         try:
-            S.cam = Webcam()
+            S.cam = open_webcam(log=log)
         except Exception as e:
             log(f"[相機] {e}")
     S.und = Undistorter()
