@@ -26,7 +26,7 @@ webcam 拍一張 ─▶ SAM2 分割 ─▶ Depth Anything V2 + 桌面 AprilTag �
 | 桌面 tag | AprilTag **tag36h11 id 0，80mm** | 平貼在桌上，位置在手臂前方約 20~30cm、ROI 旁邊。**貼好就不要再動**：它是整個系統的座標原點 |
 | 夾爪 tag | AprilTag **tag36h11 id 1，20mm** | 貼在固定爪外側，待命姿態時要朝向相機。只有校正時用到 |
 | ChArUco 板 | 11×8 格、每格 15mm、marker 11mm、DICT_4X4_50 | 內參校正用，網頁上可以下載 PNG，用 A4 印 |
-| 電腦 | Ubuntu、NVIDIA GPU(8GB 就夠，原專題用 RTX 4060 Laptop) | 沒有 GPU 也能跑，但 SAM2 一張要 1~2 分鐘 |
+| 電腦 | Ubuntu 24.04、NVIDIA GPU(筆電級顯示卡就夠，模型常駐約 0.4GB VRAM) | 沒有 GPU 也能跑，但 SAM2 一張要 1~2 分鐘 |
 | 其他 | 夾具(把手臂底座固定在桌邊)、尺(量夾爪開口和 tag 大小) | 桌面最好是不反光的素色 |
 
 **列印 tag**：執行 `python tools/print_tags.py` 會產生 `workspace/tags_A4.png`，用「實際大小 / 100%」列印。印好後**用尺量黑色方框**，要剛好 80mm 和 20mm。尺寸錯了，所有距離都會等比例錯。
@@ -98,6 +98,25 @@ python -m minipick.web --use-original
 
 **先接好 USB、打開手臂電源，再啟動伺服器。** 第一次連線時，LeRobot 會帶你做馬達校正，見下一節第 0 步。
 
+### 切換鏡頭
+
+不設定時，minipick 會照這個順序自動選：**內參檔記錄的那台相機 > 外接 USB 相機 > 筆電內建鏡頭**。要換成別台：
+
+```bash
+python tools/charuco_calib.py list                       # 1. 看電腦上有哪些相機
+```
+
+```bash
+MINIPICK_WEBCAM=/dev/video2 python -m minipick.web       # 2a. 用裝置路徑指定
+```
+
+```bash
+MINIPICK_WEBCAM=AVerMedia python -m minipick.web         # 2b. 或用名字片段指定(拔插後 videoN 編號變了也找得到)
+```
+
+**換了相機一定要重做內參**(下一節 A)：每台鏡頭的焦距和畸變都不一樣，用別台的內參，tag 姿態和高度都會歪。
+內參檔會記住是哪台相機，之後不設 `MINIPICK_WEBCAM` 也會優先選它。
+
 ## 5. 校正：照順序做一次
 
 > **想直接用原專題的整套校正？** 啟動時加 `--use-original`(不給資料夾 = 用 repo 內附的 `samples/calibration`，clone 下來就有；
@@ -121,6 +140,31 @@ python -m minipick.web --use-original
 | D | 快捷校正 | 手臂停在待命姿態，拍 12 張 | 相機或桌面被碰到時，只重算「桌面 tag → 底座」，幾秒就好；各張分散超過 3mm 不准存 | 相機或 tag 被碰到 |
 | E | ROI | 輸入底座座標的矩形 | 手臂只夾 ROI 裡的東西；四個角最好在 28cm 弧線內 | 換工作範圍 |
 | F | 碰桌面校正 | 指尖在 5~7 個點垂直往下探，碰到桌面就停 | 量出模型指尖和真實指尖的差(原專題的手指比 URDF 短 16.6mm)，規劃時修正 | C 重做之後 |
+
+### A. 相機內參：網頁或命令列都可以
+
+網頁「校正 → A 相機內參」可以直接拍、直接算。想要更仔細(鎖定焦距、看每張的誤差、即時檢查去畸變)用命令列工具：
+
+```bash
+python tools/charuco_calib.py board                      # 產生 board.png，A4「實際大小 / 100%」列印，用尺量一格要 15.0mm
+```
+
+```bash
+python tools/charuco_calib.py capture                    # 即時預覽：先按 f 鎖焦距，空白鍵存圖，q 離開(拍 15~25 張)
+```
+
+```bash
+python tools/charuco_calib.py calibrate                  # 算內參，直接寫進 workspace/calibration/camera_intrinsics.yaml
+```
+
+```bash
+python tools/charuco_calib.py undistort                  # 左原圖 / 右去畸變，桌邊、門框這些直線要變直
+```
+
+- 拍的時候：不同距離、不同傾斜角度，板子要輪流出現在畫面四個角落和中間；角點數字變綠(≥ 20)再存。
+- RMS < 1 px 算好；工具會標出誤差特別大的照片，刪掉再跑一次 `calibrate`。
+- 不是用預設那台相機：`capture` / `undistort` 加 `--cam 2`、`--cam /dev/video2` 或 `--cam AVerMedia`。
+- 照片存在 `workspace/charuco_images/`，舊的內參會備份成 `.bak`。
 
 **怎麼確認校正正確**：看「操作」分頁的即時畫面，**綠色的模型骨架要疊在畫面裡的手臂上**，黃色 ROI 框要落在你想要的位置。
 
@@ -156,7 +200,7 @@ python -m minipick.web --use-original
 | `minipick/arm/` | LeRobot SO101Follower 包裝 + 假手臂；閉迴路移動原語 |
 | `minipick/calib/` | 校正檔讀寫、內參、夾爪開口表、手眼 + 零點(`python -m minipick.calib.handeye` 會跑合成資料自我測試)、快捷、碰桌面 |
 | `minipick/web/` | Flask 網頁 |
-| `tools/` | 印 tag、下載模型、離線 demo、(維護用)從 URDF 網格取樣手臂表面點 |
+| `tools/` | 印 tag、下載模型、離線 demo、相機內參命令列工具(`charuco_calib.py`)、(維護用)從 URDF 網格取樣手臂表面點 |
 | `samples/` | 兩張實拍照片(已去畸變，附拍照當下的關節角度和內參)和一組原專題的校正檔 |
 
 ## 8. 跟原專題的差異
