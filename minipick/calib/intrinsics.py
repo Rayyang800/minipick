@@ -54,10 +54,10 @@ def detect(gray, det=None):
 
 
 def calibrate(grays):
-    """回傳 dict(K, dist, rms, size, per_view, n)。"""
+    """回傳 dict(K, dist, rms, size, per_view, used, n)。used = 有用到的照片 index(跟 per_view 對齊)。"""
     b, det = board(), detector()
-    obj, img = [], []
-    for g in grays:
+    obj, img, used = [], [], []
+    for i, g in enumerate(grays):
         cc, ci, _ = detect(g, det)
         if cc is None:
             continue
@@ -65,9 +65,10 @@ def calibrate(grays):
         if len(op) >= 6:
             obj.append(op)
             img.append(ip)
+            used.append(i)
     if len(obj) < 8:
         raise RuntimeError(f"有效照片只有 {len(obj)} 張，至少要 8 張(建議 15~25 張、各種角度)")
     size = grays[0].shape[::-1]
     rms, K, D, _, _, _, _, per_view = cv2.calibrateCameraExtended(obj, img, size, None, None)
     return {"K": K, "dist": D.ravel(), "rms": float(rms), "size": size,
-            "per_view": per_view.ravel().tolist(), "n": len(obj)}
+            "per_view": per_view.ravel().tolist(), "used": used, "n": len(obj)}

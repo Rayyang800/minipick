@@ -48,6 +48,7 @@ function auto() {
   if (confirm(`開始自動夾取迴圈？(Esc / 立刻停止 可以中斷)${speedNote()}`))
     post('/api/auto', {confirm: true, max: +$('automax').value, speed: speed(), confirm_each: $('autoconfirm').checked});
 }
+function toggleFocus() { post('/api/camera/focus', {lock: !(st && st.focus && st.focus.locked)}); }
 async function charucoShot() { const j = await post('/api/charuco/shot', {}); if (j.n) $('charn').textContent = j.n + ' 張'; }
 function saveGap() { post('/api/gripper_table', {points: [[0, +$('g0').value], [25, +$('g25').value], [50, +$('g50').value]]}); }
 function saveRoi() {
@@ -132,6 +133,11 @@ async function poll() {
     $('calibstate').innerHTML = Object.entries(st.calib).map(([k, v]) =>
       `<span class="pill ${v ? 'ok' : 'no'}">${v ? '✓' : '✗'} ${k}</span>`).join('');
     $('charn').textContent = st.charuco_n + ' 張';
+    const fo = st.focus;
+    $('focusbtn').disabled = !(fo && fo.supported);
+    $('focusbtn').textContent = fo && fo.locked ? '改回自動對焦' : '鎖定焦距';
+    $('focusst').textContent = !fo ? '沒有相機' : !fo.supported ? '定焦相機，不用鎖' : fo.locked ? `焦距鎖定 ${fo.value}` : '自動對焦中';
+    $('focusst').className = 'pill ' + (fo && (fo.locked || !fo.supported) ? 'ok' : 'no');
     if (st.q && !slidersBuilt) buildSliders();
     if (st.gap_table && !gapFilled) {     // 夾爪開口表欄位顯示目前在用的值(公尺 → mm)
       const mm = (pct) => { const r = st.gap_table.find(x => x[0] === pct); return r ? +(r[1] * 1000).toFixed(1) : ''; };
