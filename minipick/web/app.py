@@ -44,7 +44,7 @@ class State:
     result = None           # 最後一次 pipeline 結果(含 _scene/_masks)
     plans: dict = {}        # object id → plan
     pending = None          # 校正結果(等使用者按「存」)
-    charuco: list = []      # 內參校正拍的灰階照片
+    charuco: list = []      # 內參校正拍的照片路徑(存在 workspace/charuco_images/，伺服器重開也還在)
     auto_stop = False
     auto_finish = False     # 「做完這個就停」：目前這一個夾完(或失敗)後回待命、結束迴圈，扭力保持
     roi_preview = None      # 在畫面上點出來、還沒存的 ROI(即時畫面用洋紅色畫)
@@ -134,6 +134,7 @@ def api_state():
     r = S.robot
     st = {"job": S.job, "logs": S.logs[since:], "log_n": len(S.logs), "fake_arm": bool(r and r.fake),
           "camera": S.cam is not None, "calib": calib, "charuco_n": len(S.charuco),
+          "focus": S.cam.focus_state() if S.cam is not None else None,
           "q": r.get_q().tolist() if r else None, "gripper": r.get_gripper() if r else None,
           "bounds": [b.tolist() for b in r.bounds()] if r else None, "joints": config.ARM_JOINTS,
           "poses": store.load("saved_poses.json", default={"poses": []})["poses"],
@@ -522,24 +523,79 @@ def api_charuco_live():
     return jpeg(cv2.resize(vis, (960, 540)), 70)
 
 
+CHARUCO_DIR = config.HOME / "charuco_images"      # 跟 tools/charuco_calib.py 同一個資料夾
+
+
+def charuco_files():
+    return sorted(CHARUCO_DIR.glob("*.png"))
+
+
+@app.post("/api/camera/focus")
+def api_camera_focus():
+    """lock=true 鎖在目前焦距(先讓板子對焦清楚)；lock=false 回自動對焦。"""
+    if S.cam is None:
+        return jsonify({"error": "沒有 webcam"}), 400
+    if not S.cam.focus_ok:
+        return jsonify({"error": "這台相機不支援對焦控制(定焦鏡頭)，不用鎖，直接拍"}), 400
+    if request.get_json().get("lock"):
+        v = S.cam.lock_focus()
+        log(f"[相機] 焦距鎖定在 {v:g}")
+    else:
+        S.cam.auto_focus()
+        log("[相機] 自動對焦")
+    return jsonify({"ok": True, **S.cam.focus_state()})
+
+
 @app.post("/api/charuco/shot")
 def api_charuco_shot():
-    g = cv2.cvtColor(S.cam.read(), cv2.COLOR_BGR2GRAY)     # 內參要用「沒去畸變」的原始畫面
-    cc, _, _ = intr_calib.detect(g)
+    if S.cam is None:
+        return jsonify({"error": "沒有 webcam"}), 400
+    if S.cam.focus_ok and not S.cam.focus_locked:
+        return jsonify({"error": "先讓板子對焦清楚，按「鎖定焦距」再拍(拍到一半焦距變了，內參就不準)"}), 400
+    raw = S.cam.read()                                       # 內參要用「沒去畸變」的原始畫面
+    cc, _, _ = intr_calib.detect(cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY))
     if cc is None:
         return jsonify({"error": "看不到板子(角點 < 6)"}), 400
-    S.charuco.append(g)
+    CHARUCO_DIR.mkdir(parents=True, exist_ok=True)
+    files = charuco_files()
+    n = int(files[-1].stem.rsplit("_", 1)[-1]) + 1 if files and files[-1].stem.rsplit("_", 1)[-1].isdigit() else len(files)
+    p = CHARUCO_DIR / f"img_{n:03d}.png"
+    cv2.imwrite(str(p), raw)
+    (CHARUCO_DIR / "camera.txt").write_text(getattr(S.cam, "name", "") or "", encoding="utf-8")
+    if S.cam.focus_locked:
+        (CHARUCO_DIR / "focus.txt").write_text(f"{S.cam.focus_value:g}", encoding="utf-8")
+    S.charuco = charuco_files()
     return jsonify({"ok": True, "n": len(S.charuco), "corners": int(len(cc))})
+
+
+@app.post("/api/charuco/clear")
+def api_charuco_clear():
+    """刪掉拍過的校正照片，重新拍(換相機、換解析度、或想整組重來時)。"""
+    for p in charuco_files() + [CHARUCO_DIR / "camera.txt", CHARUCO_DIR / "focus.txt"]:
+        p.unlink(missing_ok=True)
+    S.charuco = []
+    log("[內參] 校正照片已清空")
+    return jsonify({"ok": True, "n": 0})
 
 
 @app.post("/api/charuco/calibrate")
 def api_charuco_calibrate():
     def job():
-        r = intr_calib.calibrate(S.charuco)
-        store.save_intrinsics(r["K"], r["dist"], r["size"], r["rms"], camera_name=getattr(S.cam, "name", None))
+        paths = charuco_files()
+        r = intr_calib.calibrate([cv2.imread(str(p), cv2.IMREAD_GRAYSCALE) for p in paths])
+        name = getattr(S.cam, "name", None)
+        cam_txt, focus_txt = CHARUCO_DIR / "camera.txt", CHARUCO_DIR / "focus.txt"
+        if cam_txt.is_file():
+            name = cam_txt.read_text(encoding="utf-8").strip() or name
+        focus = float(focus_txt.read_text()) if focus_txt.is_file() else None
+        store.save_intrinsics(r["K"], r["dist"], r["size"], r["rms"], camera_name=name, focus=focus)
         S.und = Undistorter()
-        log(f"[內參] {r['n']} 張，重投影誤差 RMS {r['rms']:.3f}px(< 0.5 很好，> 1 要重拍)，已存")
-        S.charuco = []
+        log(f"[內參] {r['n']}/{len(paths)} 張可用，重投影誤差 RMS {r['rms']:.3f}px(< 0.5 很好，> 1 要重拍)，已存"
+            + (f"；焦距 {focus:g} 也記下來了，之後開相機會自動鎖回" if focus is not None else ""))
+        worst = sorted(zip(r["per_view"], (paths[i].name for i in r["used"])), reverse=True)[:3]
+        bad = [f"{n} {e:.2f}px" for e, n in worst if e > 2 * r["rms"]]
+        if bad:
+            log(f"[內參] 誤差特別大的照片：{'、'.join(bad)}(在 {CHARUCO_DIR} 刪掉它再按一次「計算並存」)")
     return run_job("內參校正", job)
 
 
@@ -678,6 +734,9 @@ def main():
         except Exception as e:
             log(f"[相機] {e}")
     S.und = Undistorter()
+    S.charuco = charuco_files()
+    if S.charuco:
+        log(f"[內參] {CHARUCO_DIR} 裡已經有 {len(S.charuco)} 張校正照片(可以繼續加拍，或按「清空重拍」)")
     log(f"開啟瀏覽器：http://{a.host}:{a.port}")
     app.run(host=a.host, port=a.port, threaded=True)
 

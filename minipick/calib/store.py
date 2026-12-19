@@ -86,7 +86,20 @@ def intrinsics_camera_name(calib_dir=None):
     return None
 
 
-def save_intrinsics(K, dist, size, rms, calib_dir=None, camera_name=None):
+def intrinsics_focus(calib_dir=None):
+    """內參校正時鎖定的焦距(沒記錄回 None)。開相機時鎖回這個值，內參才對得上。"""
+    import cv2
+    p = path("camera_intrinsics.yaml", calib_dir)
+    if not p.is_file():
+        return None
+    fs = cv2.FileStorage(str(p), cv2.FILE_STORAGE_READ)
+    n = fs.getNode("focus")
+    v = None if n.empty() else float(n.real())
+    fs.release()
+    return v
+
+
+def save_intrinsics(K, dist, size, rms, calib_dir=None, camera_name=None, focus=None):
     import cv2
     p = path("camera_intrinsics.yaml", calib_dir)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -99,6 +112,8 @@ def save_intrinsics(K, dist, size, rms, calib_dir=None, camera_name=None):
     fs.write("legacy_pattern", int(config.CHARUCO_LEGACY))
     if camera_name:          # 之後自動找相機時，優先找同一台
         fs.write("camera", str(camera_name))
+    if focus is not None:    # 開相機時鎖回這個焦距
+        fs.write("focus", float(focus))
     fs.release()
     return p
 

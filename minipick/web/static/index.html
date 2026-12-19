@@ -124,11 +124,15 @@
     <div class="card">
       <h2>A · 相機內參(ChArUco)</h2>
       <p class="why">AprilTag 的 3D 姿態與深度反投影都用到 fx, fy, cx, cy；不去畸變的話畫面邊緣會彎、tag 姿態會歪。
-        印出板子(A4、100% 不縮放)，從各種角度與距離拍 15~25 張，板子要跑遍畫面四個角。</p>
+        印出板子(A4、100% 不縮放)，從各種角度與距離拍 15~25 張，板子要跑遍畫面四個角。
+        <b>先讓板子對焦清楚、按「鎖定焦距」再拍</b>：拍到一半自動對焦一變，算出來的內參就不準；鎖定的焦距會跟內參一起存，之後開相機自動鎖回。</p>
       <div class="row"><a class="b ghost" href="/api/charuco/board.png" style="text-decoration:none;padding:7px 12px;border-radius:6px">下載板子 PNG</a>
+        <button class="b" id="focusbtn" onclick="toggleFocus()">鎖定焦距</button> <span id="focusst" class="pill">—</span>
         <button class="b" onclick="charucoShot()">拍一張</button> <span id="charn" class="pill">0 張</span>
         <button class="b acc" onclick="post('/api/charuco/calibrate',{})">計算並存</button>
+        <button class="b ghost" onclick="if(confirm('刪掉所有拍過的校正照片？')) post('/api/charuco/clear',{})">清空重拍</button>
         <label class="note"><input type="checkbox" id="chlive"> 顯示角點偵測</label></div>
+      <p class="note">照片存在 workspace/charuco_images/，伺服器重開也還在；也可以用命令列 <code>python tools/charuco_calib.py calibrate</code> 算同一組照片。</p>
       <img class="view" id="chimg" style="display:none;margin-top:8px">
     </div>
     <div class="card">

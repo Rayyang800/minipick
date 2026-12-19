@@ -144,7 +144,12 @@ def cmd_capture(a):
         if key == ord("f"):
             af = not af
             cap.set(cv2.CAP_PROP_AUTOFOCUS, 1 if af else 0)
-            print("自動對焦 ON" if af else f"焦距已鎖定 (focus={cap.get(cv2.CAP_PROP_FOCUS)})")
+            if af:
+                print("自動對焦 ON")
+            else:
+                fv = cap.get(cv2.CAP_PROP_FOCUS)
+                Path(a.dir, "focus.txt").write_text(f"{fv:g}", encoding="utf-8")   # calibrate 會存進內參檔
+                print(f"焦距已鎖定 (focus={fv:g})")
             continue
         if key == ord(" "):
             if af:
@@ -211,6 +216,8 @@ def cmd_calibrate(a):
         print(f"\n注意：照片是 {size[0]}x{size[1]}，但 minipick 用 {config.WEBCAM_SIZE[0]}x{config.WEBCAM_SIZE[1]}(config.WEBCAM_SIZE)")
     cam_txt = Path(a.dir, "camera.txt")
     name = cam_txt.read_text(encoding="utf-8").strip() if cam_txt.is_file() else None
+    focus_txt = Path(a.dir, "focus.txt")
+    focus = float(focus_txt.read_text()) if focus_txt.is_file() else None
     out = Path(a.out) if a.out else store.path("camera_intrinsics.yaml")
     if out.is_file():
         shutil.copy2(out, out.with_suffix(out.suffix + ".bak"))
@@ -218,7 +225,7 @@ def cmd_calibrate(a):
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:          # 先寫到暫存資料夾再搬，--out 換名字也不會蓋到別的檔
         out.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(store.save_intrinsics(K, D, size, rms, calib_dir=tmp, camera_name=name)), str(out))
+        shutil.move(str(store.save_intrinsics(K, D, size, rms, calib_dir=tmp, camera_name=name, focus=focus)), str(out))
     print(f"已存 {out}" + (f"(相機：{name}，之後 minipick 會優先自動選這台)" if name else ""))
 
 
@@ -228,13 +235,16 @@ def cmd_undistort(a):
     K = fs.getNode("camera_matrix").mat()
     D = fs.getNode("distortion_coefficients").mat()
     w, h = int(fs.getNode("image_width").real()), int(fs.getNode("image_height").real())
+    saved_focus = None if fs.getNode("focus").empty() else fs.getNode("focus").real()
     fs.release()
     if K is None:
         sys.exit(f"讀不到 {p}(先跑 calibrate)")
     cap, _ = open_cam(a.cam, w, h)
-    if a.focus is not None:
+    focus = a.focus if a.focus is not None else saved_focus
+    if focus is not None:                # 跟校正時同一個焦距，看到的才是真正的效果
         cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
-        cap.set(cv2.CAP_PROP_FOCUS, a.focus)
+        cap.set(cv2.CAP_PROP_FOCUS, focus)
+        print(f"焦距鎖在 {focus:g}")
     newK, _ = cv2.getOptimalNewCameraMatrix(K, D, (w, h), 0)
     m1, m2 = cv2.initUndistortRectifyMap(K, D, None, newK, (w, h), cv2.CV_16SC2)
     win = "original | undistorted (q: quit)"
@@ -267,7 +277,7 @@ def main():
         s.add_argument("--height", type=int, default=config.WEBCAM_SIZE[1])
         s.add_argument("--dir", default=str(DEFAULT_DIR))
         s.add_argument("--calib", default=None, help="undistort 用的內參檔(預設 workspace/calibration/camera_intrinsics.yaml)")
-        s.add_argument("--focus", type=float, default=None, help="undistort 時固定焦距值(用 capture 鎖定時印出的值)")
+        s.add_argument("--focus", type=float, default=None, help="undistort 時固定焦距值(預設用內參檔記錄的)")
         s.set_defaults(fn=fn)
     s = sub.add_parser("calibrate")
     s.add_argument("--dir", default=str(DEFAULT_DIR))
