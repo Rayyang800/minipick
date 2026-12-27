@@ -183,23 +183,28 @@ class ArmModel:
                     best = (r.x, pe, ae, score)
         return best[0], best[1], best[2]
 
-    # ---- 手臂表面點(扣掉手臂、深度錨點用) ----
-    def surface_points(self, q_motor, gripper_pct=0.0):
-        """URDF 網格的表面點(assets/arm_points.npz，tools/build_arm_points.py 產生)用 FK 轉到底座座標。"""
-        if self._mesh is None:
-            self._mesh = dict(np.load(config.PKG_DIR / "assets" / "arm_points.npz"))
-        F = self.frames(q_motor)
+    # ---- 每個連桿的座標系(表面點、網頁 3D 預覽共用) ----
+    def link_frames(self, q_motor, gripper_pct=0.0):
+        """{連桿名: 4x4(底座座標)}，含活動爪。"""
         frames = {"base_link": np.eye(4)}
-        for j, T in zip(self.chain.chain, F):
+        for j, T in zip(self.chain.chain, self.frames(q_motor)):
             frames[j["child"]] = T
         jaw = self.chain.all_joints.get("moving_jaw_so101_v1_link")
         if jaw is not None and "gripper_link" in frames:
             R = np.eye(4)
             R[:3, :3] = axis_angle(jaw["axis"], np.radians(gripper_pct))
             frames["moving_jaw_so101_v1_link"] = frames["gripper_link"] @ jaw["origin"] @ R
+        return frames
+
+    # ---- 手臂表面點(扣掉手臂、深度錨點用) ----
+    def surface_points(self, q_motor, gripper_pct=0.0, skip=()):
+        """URDF 網格的表面點(assets/arm_points.npz，tools/build_arm_points.py 產生)用 FK 轉到底座座標。"""
+        if self._mesh is None:
+            self._mesh = dict(np.load(config.PKG_DIR / "assets" / "arm_points.npz"))
+        frames = self.link_frames(q_motor, gripper_pct)
         out = []
         for name, P in self._mesh.items():
-            if name in frames:
+            if name in frames and name not in skip:
                 T = frames[name]
                 out.append(P.astype(float) @ T[:3, :3].T + T[:3, 3])
         return np.vstack(out)

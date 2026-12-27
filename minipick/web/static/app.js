@@ -70,11 +70,39 @@ function goPose(p) {
 function buildSliders() {
   $('sliders').innerHTML = st.joints.map((j, i) =>
     `<div class="slider"><span>${j}</span><input type="range" id="s${i}" step="0.5" min="${st.bounds[0][i]}" max="${st.bounds[1][i]}" value="${st.q[i]}"
-      oninput="v${i}.textContent=(+this.value).toFixed(1)"><span id="v${i}">${st.q[i].toFixed(1)}</span></div>`).join('');
+      oninput="v${i}.textContent=(+this.value).toFixed(1); armPreview()"><span id="v${i}">${st.q[i].toFixed(1)}</span></div>`).join('');
   slidersBuilt = true;
+  setSliders(st.q, st.gripper);
 }
-function syncSliders() { st.joints.forEach((j, i) => { $('s' + i).value = st.q[i]; $('v' + i).textContent = st.q[i].toFixed(1); }); }
-$('grip').oninput = () => $('gripv').textContent = $('grip').value + '%';
+function setSliders(q, grip) {
+  q.forEach((v, i) => { $('s' + i).value = v; $('v' + i).textContent = v.toFixed(1); });
+  if (grip != null) { $('grip').value = grip; $('gripv').textContent = Math.round(grip) + '%'; }
+  armPreview();
+}
+function syncSliders() { setSliders(st.q, st.gripper); }
+function showPose(p) { setSliders(st.joints.map(j => p.joints_deg[j]), p.gripper_pct); $('arm3dbox').scrollIntoView({block: 'center'}); }
+$('grip').oninput = () => { $('gripv').textContent = $('grip').value + '%'; armPreview(); };
+
+// ── 3D 姿態預覽：滑桿一動就問後端 FK(只算、不動手臂)。上一個還沒回來就只記最後一次 ──
+let pvBusy = false, pvAgain = false, pvReady = false, pvKey = '';
+async function armPreview() {
+  if (!pvReady || !slidersBuilt) return;
+  if (pvBusy) { pvAgain = true; return; }
+  pvBusy = true;
+  try {
+    const r = await fetch(`/api/arm/preview?q=${st.joints.map((j, i) => $('s' + i).value).join(',')}&g=${$('grip').value}`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    Arm3D.set(d);
+    const c = d.target.clear_m * 100, p = d.path_clear_m * 100, ref = d.table.calibrated ? '桌面' : '底座平面(桌面還沒校正)';
+    $('arm3dmsg').innerHTML = `指尖 x ${(d.tip_m[0] * 100).toFixed(1)}、y ${(d.tip_m[1] * 100).toFixed(1)}cm　｜　` +
+      (c < 0 ? `<span class="bad">⚠ 這個姿態會撞到${ref}(低了 ${(-c).toFixed(1)}cm)</span>`
+        : `最低點離${ref} ${c.toFixed(1)}cm` + (d.differs && p < 0 ? `　<span class="bad">⚠ 但移過去的路上會撞到${ref}</span>` : ''));
+  } catch (e) { $('arm3dmsg').textContent = '預覽失敗：' + e.message; }
+  pvBusy = false;
+  if (pvAgain) { pvAgain = false; armPreview(); }
+}
+Arm3D.init($('arm3d')).then(() => { pvReady = true; armPreview(); }).catch(e => $('arm3dmsg').textContent = '3D 預覽不能用：' + e.message);
 
 function renderResult() {
   const r = st.result;
@@ -139,6 +167,8 @@ async function poll() {
     $('focusst').textContent = !fo ? '沒有相機' : !fo.supported ? '定焦相機，不用鎖' : fo.locked ? `焦距鎖定 ${fo.value}` : '自動對焦中';
     $('focusst').className = 'pill ' + (fo && (fo.locked || !fo.supported) ? 'ok' : 'no');
     if (st.q && !slidersBuilt) buildSliders();
+    const pk = JSON.stringify([(st.q || []).map(v => Math.round(v * 2)), Math.round(st.gripper), st.roi, st.calib]);
+    if (pk !== pvKey && $('tab-arm').classList.contains('on')) { pvKey = pk; armPreview(); }     // 手臂動了 → 藍色跟著更新
     if (st.gap_table && !gapFilled) {     // 夾爪開口表欄位顯示目前在用的值(公尺 → mm)
       const mm = (pct) => { const r = st.gap_table.find(x => x[0] === pct); return r ? +(r[1] * 1000).toFixed(1) : ''; };
       $('g0').value = mm(0); $('g25').value = mm(25); $('g50').value = mm(50); gapFilled = true;
@@ -148,7 +178,7 @@ async function poll() {
       $('roi-en').checked = !!st.roi.enabled;
     }
     $('posetab').innerHTML = st.poses.map((p, i) => `<tr><td>${p.note}</td><td class="note">${st.joints.map(j => p.joints_deg[j].toFixed(0)).join(', ')}</td>
-      <td><button class="b ghost" onclick='goPose(st.poses[${i}])'>移過去</button></td></tr>`).join('');
+      <td style="white-space:nowrap"><button class="b ghost" onclick='showPose(st.poses[${i}])'>預覽</button> <button class="b ghost" onclick='goPose(st.poses[${i}])'>移過去</button></td></tr>`).join('');
     const pend = st.pending && Object.keys(st.pending).length;
     $('pendcard').style.display = pend ? '' : 'none';
     if (pend) $('pending').textContent = JSON.stringify(st.pending, null, 1).slice(0, 1500);

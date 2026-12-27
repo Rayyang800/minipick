@@ -11,6 +11,7 @@ webcam 拍一張 ─▶ SAM2 分割 ─▶ Depth Anything V2 + 桌面 AprilTag �
 
 - 只有一台斜拍的 RGB webcam，沒有深度相機。物體不用事先建模。
 - 網頁介面可以用眼睛檢查每一步：即時畫面上會疊 tag 座標軸、ROI、手臂模型骨架，也看得到分割、高度圖、俯視圖和規劃出的路徑。
+- **拉滑桿就看得到手臂會變成什麼姿態**：「手臂」分頁有 3D 預覽(橘色 = 滑桿的目標，藍色 = 手臂現在的位置)，按「移動」之前就能看；目標或路上會碰到桌面會跳紅字。它只檢查桌面，不檢查桌上的東西和手臂自己。
 - **沒有手臂、沒有相機也能玩**：`--no-arm --no-camera` 搭配內附的兩張實拍範例照片和校正檔，整個流程都能跑。
 
 > 原理的完整說明見 workshop 簡報與講稿。這個 repo 的程式盡量一個檔案對應一個步驟，並在檔頭寫上原理。
@@ -205,14 +206,14 @@ python tools/charuco_calib.py undistort                  # 左原圖 / 右去畸
 | `minipick/arm/` | LeRobot SO101Follower 包裝 + 假手臂；閉迴路移動原語 |
 | `minipick/calib/` | 校正檔讀寫、內參、夾爪開口表、手眼 + 零點(`python -m minipick.calib.handeye` 會跑合成資料自我測試)、快捷、碰桌面 |
 | `minipick/web/` | Flask 網頁 |
-| `tools/` | 印 tag、下載模型、離線 demo、相機內參命令列工具(`charuco_calib.py`)、(維護用)從 URDF 網格取樣手臂表面點 |
+| `tools/` | 印 tag、下載模型、離線 demo、相機內參命令列工具(`charuco_calib.py`)、(維護用)從 URDF 網格取樣手臂表面點、產生 3D 預覽用的簡化網格 |
 | `samples/` | 兩張實拍照片(已去畸變，附拍照當下的關節角度和內參)和一組原專題的校正檔 |
 
 ## 8. 跟原專題的差異
 
 - **GraspNet 投票沒有放進來**。原專題用 GraspNet baseline 給候選加分(support 分數)，但真正決定夾法的是「手臂自己產生的幾何候選 + 驗證鏈」，所以 minipick 只保留幾何候選。GraspNet 要編譯 CUDA 擴充(pointnet2、knn)，對第一次架設的人門檻太高。想加回去的話，在 `planner.Planner.candidates` 把投影到手臂平面、偏離 ≤ 20° 的 GraspNet 夾取加進候選，或加到分數裡。
 - 規劃的 IK 用 scipy 多起點最小平方法，取代 placo。
-- 手臂表面點從 URDF 的 STL 網格取樣(`minipick/assets/arm_points.npz`)。它是深度對齊的高度錨點，也用來把手臂本體從物體裡剔除。
+- 手臂表面點從 URDF 的 STL 網格取樣(`minipick/assets/arm_points.npz`)。它是深度對齊的高度錨點，也用來把手臂本體從物體裡剔除。網頁的 3D 預覽用另一份簡化網格(`arm_mesh.npz`，`tools/build_arm_mesh.py` 產生)，用瀏覽器的 WebGL 直接畫，不用連外網。
 - 執行部分沒有原專題的「高處繞底座」路徑規劃，搬運就是「先抬到待命高度 → 轉 pan → 到放置姿態」。放置點周圍要淨空。
 - 不包含原專題的其他延伸：自訓模型、雙鏡頭、重建、cuRobo、串流等等。
 

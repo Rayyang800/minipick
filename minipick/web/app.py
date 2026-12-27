@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import io
 import json
 import threading
@@ -27,6 +28,7 @@ from ..calib import gripper as gripper_calib
 from ..calib import intrinsics as intr_calib
 from ..calib import store, workflows
 from ..camera import Undistorter, open_webcam
+from ..geometry import table_height_at
 from ..kinematics import ArmModel
 from ..planner import Planner
 from .. import preview as grasp_preview
@@ -471,6 +473,56 @@ def api_move():
             _, e = motion.interpolate_move(S.robot, q)
             log(f"[手臂] {'到了' if not e else e}")
     return run_job("移動", job)
+
+
+# ── 3D 姿態預覽(只算、不動手臂) ──
+@app.get("/api/arm/mesh")
+def api_arm_mesh():
+    """簡化過的手臂網格(tools/build_arm_mesh.py)。座標 int16 × unit_m，連桿自己的座標系。"""
+    d = np.load(config.PKG_DIR / "assets" / "arm_mesh.npz")
+    b64 = lambda a, t: base64.b64encode(a.astype(t).tobytes()).decode()      # noqa: E731
+    keys = [k[:-2] for k in d.files if k.endswith("|v")]
+    return jsonify({"unit_m": float(d["unit_m"]),
+                    "parts": [dict(zip(("link", "part"), k.split("|")), v=b64(d[k + "|v"], "<i2"), f=b64(d[k + "|f"], "<u2"))
+                              for k in keys]})
+
+
+@app.get("/api/arm/preview")
+def api_arm_preview():
+    """滑桿的角度 → 每個連桿的位置(含零點修正)、離桌高度，加上手臂目前的位置。"""
+    if S.robot is None:
+        return jsonify({"error": "手臂沒連線"}), 400
+    try:
+        q = np.array([float(v) for v in request.args["q"].split(",")])
+        pct = float(request.args["g"])
+        assert len(q) == len(config.ARM_JOINTS) and np.isfinite([*q, pct]).all()
+    except (KeyError, ValueError, AssertionError):
+        return jsonify({"error": "q 要 5 個角度，g 要夾爪開度(%)"}), 400
+    arm, tb = ArmModel.from_calibration(), store.tag_to_base()
+    q0, g0 = np.asarray(S.robot.get_q(), float)[:5], S.robot.get_gripper()
+
+    def clear(qq, g):       # 最低點離桌多高；底座和肩膀本來就在桌面旁邊，不算
+        P = arm.surface_points(qq, g, skip=("base_link", "shoulder_link"))
+        return float((P[:, 2] - (table_height_at(P[:, 0], P[:, 1], tb) if tb else 0.0)).min())
+
+    def pose(qq, g):
+        return {"frames": {k: T.T.ravel().tolist() for k, T in arm.link_frames(qq, g).items()}, "clear_m": clear(qq, g)}
+    # 跟 motion.interpolate_move 一樣的走法：每個關節同速，先到的先停。夾爪在移動時不動
+    n = max(1, int(np.ceil(np.abs(q - q0).max() / config.SLOW_STEP_DEG)))
+    path = [q0 + np.clip(q - q0, -k * config.SLOW_STEP_DEG, k * config.SLOW_STEP_DEG) for k in range(1, n + 1)]
+    table = {"plane": [0, 0, 0], "tag": None, "roi": None, "calibrated": tb is not None}
+    if tb:
+        z0 = float(table_height_at(0, 0, tb))
+        table["plane"] = [z0, float(table_height_at(1, 0, tb)) - z0, float(table_height_at(0, 1, tb)) - z0]
+        h = config.TABLE_TAG_SIZE_M / 2
+        table["tag"] = [(tb[0] @ [x, y, 0] + tb[1])[:2].tolist() for x, y in ((-h, -h), (h, -h), (h, h), (-h, h))]
+        r = store.roi()
+        if r.get("enabled"):
+            table["roi"] = np.asarray(store.roi_corners(r), float).tolist()
+    tip = arm.fingertip(q)
+    return jsonify({"target": pose(q, pct), "current": pose(q0, g0), "table": table,
+                    "differs": bool(np.abs(q - q0).max() > 1.5 or abs(pct - g0) > 3),
+                    "path_clear_m": min(clear(p, g0) for p in path), "tip_m": tip.tolist()})
 
 
 @app.post("/api/gripper")
