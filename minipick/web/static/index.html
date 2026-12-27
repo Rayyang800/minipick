@@ -42,6 +42,13 @@
   .grid3 { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:8px; }
   .grid3 img { width:100%; border-radius:6px; cursor:zoom-in; }
   .slider { display:grid; grid-template-columns: 110px 1fr 60px; gap:8px; align-items:center; margin:4px 0; }
+  #arm3dbox { position:relative; height:clamp(260px, 46vh, 460px); border-radius:8px; overflow:hidden; background:#F1EEE6; }
+  #arm3d { width:100%; height:100%; display:block; cursor:grab; touch-action:none; }
+  #arm3dbox .legend { position:absolute; left:10px; top:8px; font-size:12px; display:flex; gap:12px; pointer-events:none; }
+  #arm3dbox .legend i { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:5px; }
+  #arm3dbox .views { position:absolute; right:8px; top:8px; display:flex; gap:4px; }
+  #arm3dbox .views button { border:1px solid var(--line); background:#fff; color:var(--ink); border-radius:5px; font-size:12px; padding:3px 8px; cursor:pointer; }
+  .bad { color:#B3261E; font-weight:700; }
   .calib-list span { margin-right:6px; }
   .note { font-size:12px; color:#5B6475; }
 </style>
@@ -124,11 +131,15 @@
     <div class="card">
       <h2>A · 相機內參(ChArUco)</h2>
       <p class="why">AprilTag 的 3D 姿態與深度反投影都用到 fx, fy, cx, cy；不去畸變的話畫面邊緣會彎、tag 姿態會歪。
-        印出板子(A4、100% 不縮放)，從各種角度與距離拍 15~25 張，板子要跑遍畫面四個角。</p>
+        印出板子(A4、100% 不縮放)，從各種角度與距離拍 15~25 張，板子要跑遍畫面四個角。
+        <b>先讓板子對焦清楚、按「鎖定焦距」再拍</b>：拍到一半自動對焦一變，算出來的內參就不準；鎖定的焦距會跟內參一起存，之後開相機自動鎖回。</p>
       <div class="row"><a class="b ghost" href="/api/charuco/board.png" style="text-decoration:none;padding:7px 12px;border-radius:6px">下載板子 PNG</a>
+        <button class="b" id="focusbtn" onclick="toggleFocus()">鎖定焦距</button> <span id="focusst" class="pill">—</span>
         <button class="b" onclick="charucoShot()">拍一張</button> <span id="charn" class="pill">0 張</span>
         <button class="b acc" onclick="post('/api/charuco/calibrate',{})">計算並存</button>
+        <button class="b ghost" onclick="if(confirm('刪掉所有拍過的校正照片？')) post('/api/charuco/clear',{})">清空重拍</button>
         <label class="note"><input type="checkbox" id="chlive"> 顯示角點偵測</label></div>
+      <p class="note">照片存在 workspace/charuco_images/，伺服器重開也還在；也可以用命令列 <code>python tools/charuco_calib.py calibrate</code> 算同一組照片。</p>
       <img class="view" id="chimg" style="display:none;margin-top:8px">
     </div>
     <div class="card">
@@ -183,7 +194,12 @@
   <section class="tab" id="tab-arm">
     <div class="card">
       <h2>關節</h2>
-      <p class="why">拉滑桿設定目標，按「移動」才會動(每步 ≤ 6°，閉迴路)。角度是 LeRobot 的馬達角度(度)。</p>
+      <p class="why">拉滑桿時下面的 3D 模型會跟著變，手臂<b>不會動</b>；按「移動」才會動(每步 ≤ 6°，閉迴路)。角度是 LeRobot 的馬達角度(度)。</p>
+      <div id="arm3dbox"><canvas id="arm3d"></canvas>
+        <div class="legend"><span><i style="background:#ED873D"></i>滑桿的目標</span><span><i style="background:#8FB0D6"></i>手臂現在的位置</span></div>
+        <div class="views"><button onclick="Arm3D.look(-55,24)">斜角</button><button onclick="Arm3D.look(-90,3)">側面</button><button onclick="Arm3D.look(0,8)">正面</button><button onclick="Arm3D.look(180,89)">俯視</button></div>
+      </div>
+      <p class="note" style="margin:6px 0 10px"><span id="arm3dmsg">載入模型…</span><br>拖曳旋轉、滾輪縮放、Shift＋拖曳平移。黑色方塊是桌面 tag，黃框是 ROI。</p>
       <div id="sliders"></div>
       <div class="row" style="margin-top:8px"><button class="b acc" onclick="moveTo()">移動</button>
         <button class="b ghost" onclick="syncSliders()">滑桿回到目前位置</button>
@@ -206,6 +222,7 @@
 </div>
 <div id="log"></div>
 </main>
+<script src="/static/arm3d.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

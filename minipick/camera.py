@@ -58,6 +58,10 @@ def open_webcam(log=print):
             cam.read(timeout=3.0)
             log(f"[相機] 使用 {dev}({name})" + ("" if config.WEBCAM else "，自動偵測"))
             cam.device, cam.name = dev, name
+            want = store.intrinsics_camera_name()
+            f = store.intrinsics_focus()
+            if f is not None and (not want or want.lower() in name.lower()) and cam.lock_focus(f) is not None:
+                log(f"[相機] 焦距鎖在內參校正時的 {f:g}(自動對焦一變，內參就不準)")
             return cam
         except Exception as e:
             errs.append(f"{dev}({name})：{e}")
@@ -85,13 +89,40 @@ class Webcam:
             raise RuntimeError("打不開 webcam(設定 MINIPICK_WEBCAM=/dev/videoN 指定)")
         self.frame, self.t = None, 0.0
         self._stop = False
+        self._lock = threading.Lock()          # 讀畫面和改對焦不要同時打 V4L2
+        # 對焦：不支援對焦控制的相機(很多定焦 webcam)set 會回 False，之後就都不動它
+        self.focus_ok = bool(self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 1))
+        self.focus_locked, self.focus_value = False, None
         threading.Thread(target=self._loop, daemon=True).start()
 
     def _loop(self):
         while not self._stop:
-            ok, f = self.cap.read()
+            with self._lock:
+                ok, f = self.cap.read()
             if ok:
                 self.frame, self.t = f, time.time()
+            else:
+                time.sleep(0.01)
+
+    def lock_focus(self, value=None):
+        """關掉自動對焦。value=None 鎖在目前的焦距。回傳鎖定的值；相機不支援回 None。"""
+        if not self.focus_ok:
+            return None
+        with self._lock:
+            v = float(self.cap.get(cv2.CAP_PROP_FOCUS)) if value is None else float(value)
+            self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
+            self.cap.set(cv2.CAP_PROP_FOCUS, v)
+        self.focus_locked, self.focus_value = True, v
+        return v
+
+    def auto_focus(self):
+        if self.focus_ok:
+            with self._lock:
+                self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 1)
+        self.focus_locked, self.focus_value = False, None
+
+    def focus_state(self):
+        return {"supported": self.focus_ok, "locked": self.focus_locked, "value": self.focus_value}
 
     def read(self, fresh_after=None, timeout=3.0):
         """回傳 BGR。fresh_after：要拿這個時間之後的畫面(手臂剛動完時用)。"""

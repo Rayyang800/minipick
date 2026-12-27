@@ -11,6 +11,7 @@ webcam 拍一張 ─▶ SAM2 分割 ─▶ Depth Anything V2 + 桌面 AprilTag �
 
 - 只有一台斜拍的 RGB webcam，沒有深度相機。物體不用事先建模。
 - 網頁介面可以用眼睛檢查每一步：即時畫面上會疊 tag 座標軸、ROI、手臂模型骨架，也看得到分割、高度圖、俯視圖和規劃出的路徑。
+- **拉滑桿就看得到手臂會變成什麼姿態**：「手臂」分頁有 3D 預覽(橘色 = 滑桿的目標，藍色 = 手臂現在的位置)，按「移動」之前就能看；目標或路上會碰到桌面會跳紅字。它只檢查桌面，不檢查桌上的東西和手臂自己。
 - **沒有手臂、沒有相機也能玩**：`--no-arm --no-camera` 搭配內附的兩張實拍範例照片和校正檔，整個流程都能跑。
 
 > 原理的完整說明見 workshop 簡報與講稿。這個 repo 的程式盡量一個檔案對應一個步驟，並在檔頭寫上原理。
@@ -26,7 +27,7 @@ webcam 拍一張 ─▶ SAM2 分割 ─▶ Depth Anything V2 + 桌面 AprilTag �
 | 桌面 tag | AprilTag **tag36h11 id 0，80mm** | 平貼在桌上，位置在手臂前方約 20~30cm、ROI 旁邊。**貼好就不要再動**：它是整個系統的座標原點 |
 | 夾爪 tag | AprilTag **tag36h11 id 1，20mm** | 貼在固定爪外側，待命姿態時要朝向相機。只有校正時用到 |
 | ChArUco 板 | 11×8 格、每格 15mm、marker 11mm、DICT_4X4_50 | 內參校正用，網頁上可以下載 PNG，用 A4 印 |
-| 電腦 | Ubuntu、NVIDIA GPU(8GB 就夠，原專題用 RTX 4060 Laptop) | 沒有 GPU 也能跑，但 SAM2 一張要 1~2 分鐘 |
+| 電腦 | Ubuntu 24.04、NVIDIA GPU(筆電級顯示卡就夠，模型常駐約 0.4GB VRAM) | 沒有 GPU 也能跑，但 SAM2 一張要 1~2 分鐘 |
 | 其他 | 夾具(把手臂底座固定在桌邊)、尺(量夾爪開口和 tag 大小) | 桌面最好是不反光的素色 |
 
 **列印 tag**：執行 `python tools/print_tags.py` 會產生 `workspace/tags_A4.png`，用「實際大小 / 100%」列印。印好後**用尺量黑色方框**，要剛好 80mm 和 20mm。尺寸錯了，所有距離都會等比例錯。
@@ -98,6 +99,25 @@ python -m minipick.web --use-original
 
 **先接好 USB、打開手臂電源，再啟動伺服器。** 第一次連線時，LeRobot 會帶你做馬達校正，見下一節第 0 步。
 
+### 切換鏡頭
+
+不設定時，minipick 會照這個順序自動選：**內參檔記錄的那台相機 > 外接 USB 相機 > 筆電內建鏡頭**。要換成別台：
+
+```bash
+python tools/charuco_calib.py list                       # 1. 看電腦上有哪些相機
+```
+
+```bash
+MINIPICK_WEBCAM=/dev/video2 python -m minipick.web       # 2a. 用裝置路徑指定
+```
+
+```bash
+MINIPICK_WEBCAM=AVerMedia python -m minipick.web         # 2b. 或用名字片段指定(拔插後 videoN 編號變了也找得到)
+```
+
+**換了相機一定要重做內參**(下一節 A)：每台鏡頭的焦距和畸變都不一樣，用別台的內參，tag 姿態和高度都會歪。
+內參檔會記住是哪台相機，之後不設 `MINIPICK_WEBCAM` 也會優先選它。
+
 ## 5. 校正：照順序做一次
 
 > **想直接用原專題的整套校正？** 啟動時加 `--use-original`(不給資料夾 = 用 repo 內附的 `samples/calibration`，clone 下來就有；
@@ -121,6 +141,36 @@ python -m minipick.web --use-original
 | D | 快捷校正 | 手臂停在待命姿態，拍 12 張 | 相機或桌面被碰到時，只重算「桌面 tag → 底座」，幾秒就好；各張分散超過 3mm 不准存 | 相機或 tag 被碰到 |
 | E | ROI | 輸入底座座標的矩形 | 手臂只夾 ROI 裡的東西；四個角最好在 28cm 弧線內 | 換工作範圍 |
 | F | 碰桌面校正 | 指尖在 5~7 個點垂直往下探，碰到桌面就停 | 量出模型指尖和真實指尖的差(原專題的手指比 URDF 短 16.6mm)，規劃時修正 | C 重做之後 |
+
+### A. 相機內參：網頁或命令列都可以
+
+**一般用網頁就好**：「校正 → A 相機內參」→ 讓板子對焦清楚後按**鎖定焦距** → 拍 15~25 張 → 計算並存。
+- 鎖定的焦距會跟內參一起存，之後開相機自動鎖回(拍到一半或用到一半自動對焦一變，內參就不準)。定焦相機會顯示「不用鎖」。
+- 照片存在 `workspace/charuco_images/`，伺服器重開也還在；記錄會列出誤差特別大的照片，刪掉再按一次「計算並存」。
+- **跟原專題同一台 PW310P 的話，用 `--use-original` 直接沿用原專題的內參，不用自己校。**
+
+想在終端機做、或要即時看去畸變效果，用命令列工具(跟網頁共用同一個照片資料夾)：
+
+```bash
+python tools/charuco_calib.py board                      # 產生 board.png，A4「實際大小 / 100%」列印，用尺量一格要 15.0mm
+```
+
+```bash
+python tools/charuco_calib.py capture                    # 即時預覽：先按 f 鎖焦距，空白鍵存圖，q 離開(拍 15~25 張)
+```
+
+```bash
+python tools/charuco_calib.py calibrate                  # 算內參，直接寫進 workspace/calibration/camera_intrinsics.yaml
+```
+
+```bash
+python tools/charuco_calib.py undistort                  # 左原圖 / 右去畸變，桌邊、門框這些直線要變直
+```
+
+- 拍的時候：不同距離、不同傾斜角度，板子要輪流出現在畫面四個角落和中間；角點數字變綠(≥ 20)再存。
+- RMS < 1 px 算好；工具會標出誤差特別大的照片，刪掉再跑一次 `calibrate`。
+- 不是用預設那台相機：`capture` / `undistort` 加 `--cam 2`、`--cam /dev/video2` 或 `--cam AVerMedia`。
+- 照片存在 `workspace/charuco_images/`(跟網頁同一個)，舊的內參會備份成 `.bak`。
 
 **怎麼確認校正正確**：看「操作」分頁的即時畫面，**綠色的模型骨架要疊在畫面裡的手臂上**，黃色 ROI 框要落在你想要的位置。
 
@@ -156,14 +206,14 @@ python -m minipick.web --use-original
 | `minipick/arm/` | LeRobot SO101Follower 包裝 + 假手臂；閉迴路移動原語 |
 | `minipick/calib/` | 校正檔讀寫、內參、夾爪開口表、手眼 + 零點(`python -m minipick.calib.handeye` 會跑合成資料自我測試)、快捷、碰桌面 |
 | `minipick/web/` | Flask 網頁 |
-| `tools/` | 印 tag、下載模型、離線 demo、(維護用)從 URDF 網格取樣手臂表面點 |
+| `tools/` | 印 tag、下載模型、離線 demo、相機內參命令列工具(`charuco_calib.py`)、(維護用)從 URDF 網格取樣手臂表面點、產生 3D 預覽用的簡化網格 |
 | `samples/` | 兩張實拍照片(已去畸變，附拍照當下的關節角度和內參)和一組原專題的校正檔 |
 
 ## 8. 跟原專題的差異
 
 - **GraspNet 投票沒有放進來**。原專題用 GraspNet baseline 給候選加分(support 分數)，但真正決定夾法的是「手臂自己產生的幾何候選 + 驗證鏈」，所以 minipick 只保留幾何候選。GraspNet 要編譯 CUDA 擴充(pointnet2、knn)，對第一次架設的人門檻太高。想加回去的話，在 `planner.Planner.candidates` 把投影到手臂平面、偏離 ≤ 20° 的 GraspNet 夾取加進候選，或加到分數裡。
 - 規劃的 IK 用 scipy 多起點最小平方法，取代 placo。
-- 手臂表面點從 URDF 的 STL 網格取樣(`minipick/assets/arm_points.npz`)。它是深度對齊的高度錨點，也用來把手臂本體從物體裡剔除。
+- 手臂表面點從 URDF 的 STL 網格取樣(`minipick/assets/arm_points.npz`)。它是深度對齊的高度錨點，也用來把手臂本體從物體裡剔除。網頁的 3D 預覽用另一份簡化網格(`arm_mesh.npz`，`tools/build_arm_mesh.py` 產生)，用瀏覽器的 WebGL 直接畫，不用連外網。
 - 執行部分沒有原專題的「高處繞底座」路徑規劃，搬運就是「先抬到待命高度 → 轉 pan → 到放置姿態」。放置點周圍要淨空。
 - 不包含原專題的其他延伸：自訓模型、雙鏡頭、重建、cuRobo、串流等等。
 
