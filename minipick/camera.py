@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import glob
+import sys
 import threading
 import time
 
@@ -12,8 +13,19 @@ from . import config
 from .calib import store
 
 
+IS_WINDOWS = sys.platform == "win32"
+# Windows 用 DirectShow：編號跟 list_webcams 列出來的一致，也支援對焦控制
+CAPTURE_API = cv2.CAP_DSHOW if IS_WINDOWS else cv2.CAP_V4L2
+
+
 def list_webcams():
-    """[(/dev/videoN, 名字)]，只列真的能拍照的節點(每台 USB 相機的 index 0；index 1 是 metadata)。"""
+    """[(裝置, 名字)]。裝置在 Linux 是 "/dev/videoN"，在 Windows 是 DirectShow 編號(int)。
+
+    Linux 只列真的能拍照的節點(每台 USB 相機的 index 0；index 1 是 metadata)。
+    """
+    if IS_WINDOWS:
+        from cv2_enumerate_cameras import enumerate_cameras
+        return [(int(c.index), c.name) for c in enumerate_cameras(cv2.CAP_DSHOW)]
     out = []
     for d in sorted(glob.glob("/sys/class/video4linux/video*"), key=lambda p: int(p.rsplit("video", 1)[1])):
         try:
@@ -26,15 +38,35 @@ def list_webcams():
     return out
 
 
+def parse_device(spec):
+    """使用者填的相機 → 裝置：Linux 的 "/dev/video2" 或 "2"、Windows 的 "2"。是名稱片段就回 None。"""
+    if spec.isdecimal():
+        return int(spec) if IS_WINDOWS else f"/dev/video{spec}"
+    return spec if spec.startswith("/dev/") and not IS_WINDOWS else None
+
+
+def open_capture(device, size):
+    """開相機並設成 MJPG + 指定解析度(USB 頻寬不夠用未壓縮格式跑 1080p)。"""
+    cap = cv2.VideoCapture(device, CAPTURE_API)
+    steps = [(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG")),
+             (cv2.CAP_PROP_FRAME_WIDTH, size[0]), (cv2.CAP_PROP_FRAME_HEIGHT, size[1])]
+    if IS_WINDOWS:               # DirectShow 改解析度時會把格式換回 YUY2，所以 MJPG 要最後設
+        steps.append(steps.pop(0))
+    for prop, value in steps:
+        cap.set(prop, value)
+    return cap
+
+
 def webcam_candidates():
     """依優先順序排好的相機清單。
 
-    1. MINIPICK_WEBCAM=/dev/videoN → 只用它
+    1. MINIPICK_WEBCAM=/dev/videoN(Linux)或編號 → 只用它
     2. MINIPICK_WEBCAM=名稱片段 → 名字含它的
-    3. 自動：內參檔記錄的相機名(例如 PW310P) > 外接相機 > 筆電內建鏡頭
+    3. 自動：內參檔記錄的相機名(例如 PW310P) > 外接相機 > 筆電內建鏡頭 > 虛擬相機
     """
-    if config.WEBCAM.startswith("/dev/"):
-        return [(config.WEBCAM, config.WEBCAM)]
+    dev = parse_device(config.WEBCAM)
+    if dev is not None:
+        return [(dev, dict(list_webcams()).get(dev, str(dev)))]
     cams = list_webcams()
     if config.WEBCAM:
         return [c for c in cams if config.WEBCAM.lower() in c[1].lower()]
@@ -42,7 +74,9 @@ def webcam_candidates():
 
     def rank(c):
         n = c[1].lower()
-        return (0 if want and want in n else 1, 1 if any(w in n for w in config.BUILTIN_CAMERA_WORDS) else 0)
+        kind = (2 if any(w in n for w in config.VIRTUAL_CAMERA_WORDS)
+                else 1 if any(w in n for w in config.BUILTIN_CAMERA_WORDS) else 0)
+        return (0 if want and want in n else 1, kind)
     return sorted(cams, key=rank)
 
 
@@ -81,15 +115,12 @@ class Webcam:
     """背景執行緒一直讀最新的畫面(USB webcam 會累積舊畫面，直接 read() 拿到的可能是 1 秒前的)。"""
 
     def __init__(self, device=None, size=config.WEBCAM_SIZE):
-        self.cap = cv2.VideoCapture(device if device is not None else find_webcam(), cv2.CAP_V4L2)
-        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
+        self.cap = open_capture(device if device is not None else find_webcam(), size)
         if not self.cap.isOpened():
-            raise RuntimeError("打不開 webcam(設定 MINIPICK_WEBCAM=/dev/videoN 指定)")
+            raise RuntimeError("打不開 webcam(用 MINIPICK_WEBCAM 指定：Linux 填 /dev/videoN，Windows 填編號)")
         self.frame, self.t = None, 0.0
         self._stop = False
-        self._lock = threading.Lock()          # 讀畫面和改對焦不要同時打 V4L2
+        self._lock = threading.Lock()          # 讀畫面和改對焦不要同時打驅動
         # 對焦：不支援對焦控制的相機(很多定焦 webcam)set 會回 False，之後就都不動它
         self.focus_ok = bool(self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 1))
         self.focus_locked, self.focus_value = False, None

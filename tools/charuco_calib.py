@@ -5,7 +5,7 @@
 板子：11×8 格、每格 15mm、marker 11mm、DICT_4X4_50(跟 minipick/config.py 的 CHARUCO_* 一樣)。
 
 用法(在 repo 根目錄)：
-  python tools/charuco_calib.py list                 # 列出電腦上的相機(/dev/videoN 和名字)
+  python tools/charuco_calib.py list                 # 列出電腦上的相機(裝置和名字)
   python tools/charuco_calib.py board                # 產生 board.png(A4、600 dpi)，用「實際大小 / 100%」列印
   python tools/charuco_calib.py capture              # 即時預覽：f 鎖焦距、空白鍵存圖、q 離開
   python tools/charuco_calib.py calibrate            # 算內參，直接寫進 workspace/calibration/camera_intrinsics.yaml
@@ -13,7 +13,7 @@
 
 選相機(capture / undistort)：
   不給 --cam = 跟 minipick 一樣自動找(內參記錄的那台 > 外接相機 > 筆電內建鏡頭)
-  --cam 2 / --cam /dev/video2 / --cam AVerMedia(名字片段)都可以
+  --cam 2 / --cam /dev/video2(Linux)/ --cam AVerMedia(名字片段)都可以
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from minipick import config                       # noqa: E402
 from minipick.calib import store                  # noqa: E402
-from minipick.camera import list_webcams, webcam_candidates   # noqa: E402
+from minipick.camera import list_webcams, open_capture, parse_device, webcam_candidates   # noqa: E402
 
 SQUARES_X, SQUARES_Y = config.CHARUCO_SQUARES
 SQUARE_LEN, MARKER_LEN = config.CHARUCO_SQUARE_M, config.CHARUCO_MARKER_M
@@ -54,17 +54,16 @@ def make_detector(board):
 
 
 def pick_camera(spec):
-    """--cam 的值 → (/dev/videoN, 名字)。"""
+    """--cam 的值 → (裝置, 名字)。"""
     cams = list_webcams()
     if spec is None:
         c = webcam_candidates()
         if not c:
             sys.exit("找不到任何相機(python tools/charuco_calib.py list 看看)")
         return c[0]
-    if spec.isdigit():
-        spec = f"/dev/video{spec}"
-    if spec.startswith("/dev/"):
-        return spec, dict(cams).get(spec, spec)
+    dev = parse_device(spec)
+    if dev is not None:
+        return dev, dict(cams).get(dev, str(dev))
     hit = [c for c in cams if spec.lower() in c[1].lower()]
     if not hit:
         sys.exit(f"沒有名字含「{spec}」的相機：{cams}")
@@ -73,10 +72,7 @@ def pick_camera(spec):
 
 def open_cam(spec, w, h):
     dev, name = pick_camera(spec)
-    cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
-    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+    cap = open_capture(dev, (w, h))
     if not cap.isOpened():
         sys.exit(f"無法開啟 {dev}")
     print(f"相機 {dev}({name})：{int(cap.get(3))}x{int(cap.get(4))}")
@@ -89,7 +85,7 @@ def cmd_list(a):
         print("沒有找到相機")
     auto = webcam_candidates()
     for dev, name in cams:
-        print(f"  {dev:12s} {name}" + ("   ← minipick 自動會選這台" if auto and auto[0][0] == dev else ""))
+        print(f"  {str(dev):12s} {name}" + ("   ← minipick 自動會選這台" if auto and auto[0][0] == dev else ""))
 
 
 def cmd_board(a):
@@ -272,7 +268,7 @@ def main():
     s.set_defaults(fn=cmd_board)
     for name, fn in (("capture", cmd_capture), ("undistort", cmd_undistort)):
         s = sub.add_parser(name)
-        s.add_argument("--cam", default=None, help="相機：index(2)、/dev/video2 或名字片段；不給 = 自動")
+        s.add_argument("--cam", default=None, help="相機：編號(2)、/dev/video2(Linux)或名字片段；不給 = 自動")
         s.add_argument("--width", type=int, default=config.WEBCAM_SIZE[0])
         s.add_argument("--height", type=int, default=config.WEBCAM_SIZE[1])
         s.add_argument("--dir", default=str(DEFAULT_DIR))

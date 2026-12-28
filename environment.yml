@@ -15,6 +15,7 @@ dependencies:
       - opencv-contrib-python-headless>=4.10     # 要 aruco(ChArUco)；跟 lerobot 的 opencv 衝突時改用 opencv-python
       - pupil-apriltags>=1.0.4
       - pillow
+      - cv2-enumerate-cameras>=1.4; sys_platform == "win32"   # Windows 列出相機名稱
       - flask>=3.0
       - transformers>=4.45                       # Depth Anything V2
       - huggingface_hub

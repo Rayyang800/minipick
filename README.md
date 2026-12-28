@@ -22,12 +22,12 @@ webcam 拍一張 ─▶ SAM2 分割 ─▶ Depth Anything V2 + 桌面 AprilTag �
 
 | 項目 | 規格 / 原專題用的 | 備註 |
 |---|---|---|
-| 手臂 | **SO-101 follower**(6 顆 Feetech STS3215，12V 電源) | USB 串列埠，預設 `/dev/ttyACM0` |
+| 手臂 | **SO-101 follower**(6 顆 Feetech STS3215，12V 電源) | USB 串列埠，Linux 通常是 `/dev/ttyACM0`，Windows 是 `COMx` |
 | 相機 | 1080p USB webcam(原專題：AVerMedia PW310P) | 架在手臂斜前上方俯拍，仰角約 45~50°，離桌約 60~80cm；手臂、桌面 tag 和整個 ROI 都要在畫面裡 |
 | 桌面 tag | AprilTag **tag36h11 id 0，80mm** | 平貼在桌上，位置在手臂前方約 20~30cm、ROI 旁邊。**貼好就不要再動**：它是整個系統的座標原點 |
 | 夾爪 tag | AprilTag **tag36h11 id 1，20mm** | 貼在固定爪外側，待命姿態時要朝向相機。只有校正時用到 |
 | ChArUco 板 | 11×8 格、每格 15mm、marker 11mm、DICT_4X4_50 | 內參校正用，網頁上可以下載 PNG，用 A4 印 |
-| 電腦 | Ubuntu 24.04、NVIDIA GPU(筆電級顯示卡就夠，模型常駐約 0.4GB VRAM) | 沒有 GPU 也能跑，但 SAM2 一張要 1~2 分鐘 |
+| 電腦 | Ubuntu 24.04 或 Windows 11、NVIDIA GPU(筆電級顯示卡就夠，模型常駐約 0.4GB VRAM) | 沒有 GPU 也能跑，但 SAM2 一張要 1~2 分鐘 |
 | 其他 | 夾具(把手臂底座固定在桌邊)、尺(量夾爪開口和 tag 大小) | 桌面最好是不反光的素色 |
 
 **列印 tag**：執行 `python tools/print_tags.py` 會產生 `workspace/tags_A4.png`，用「實際大小 / 100%」列印。印好後**用尺量黑色方框**，要剛好 80mm 和 20mm。尺寸錯了，所有距離都會等比例錯。
@@ -45,6 +45,40 @@ conda env create -f environment.yml
 ```bash
 conda activate minipick && python tools/download_models.py
 ```
+
+### Windows 安裝
+
+需要 [Python 3.12](https://www.python.org/downloads/) 和 Git，不需要 conda。在 PowerShell 裡一行一行執行：
+
+```powershell
+git clone https://github.com/Rayyang800/minipick.git; cd minipick
+```
+
+```powershell
+py -3.12 -m venv .venv; .\.venv\Scripts\python.exe -m pip install -U pip "setuptools<82" wheel
+```
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
+```
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-windows.txt
+```
+
+```powershell
+$env:SAM2_BUILD_CUDA=0; .\.venv\Scripts\python.exe -m pip install --no-build-isolation "SAM-2 @ git+https://github.com/facebookresearch/sam2.git"
+```
+
+```powershell
+.\.venv\Scripts\python.exe tools/download_models.py
+```
+
+- 之後 README 裡的 `python` 都換成 `.\.venv\Scripts\python.exe`。環境變數要先設再執行，例如 `$env:MINIPICK_WEBCAM="1"`、`$env:SO101_PORT="COM3"`。
+- 專案路徑請用純英文：OpenCV 在 Windows 上讀不到含中文路徑的圖檔。
+- `charuco_calib.py` 的 `capture` / `undistort` 要開視窗，但這裡裝的是沒有視窗功能的 OpenCV(headless，LeRobot 指定)，內參校正請用網頁做。
+
+### 安裝說明(共通)
 
 - 模型總共約 300MB：SAM2.1 hiera-small 和 Depth Anything V2 Small，都從 HuggingFace 下載。
 - 只想練習視覺或 `--no-arm` 模式的話，可以把 `environment.yml` 裡的 `lerobot` 那一行刪掉。
@@ -93,9 +127,9 @@ python -m minipick.web --use-original
 
 | 環境變數 | 用途 |
 |---|---|
-| `SO101_PORT` | 手臂串列埠。不設 = 自動找(USB 串列埠一個一個試，能跟 6 顆馬達握手的就是手臂)；要指定再填，例如 `/dev/ttyACM0` |
+| `SO101_PORT` | 手臂串列埠。不設 = 自動找(USB 串列埠一個一個試，能跟 6 顆馬達握手的就是手臂)；要指定再填，例如 `/dev/ttyACM0`、Windows 的 `COM3` |
 | `SO101_ROBOT_ID` | LeRobot 的馬達校正檔名稱(預設 `main_follower`) |
-| `MINIPICK_WEBCAM` | webcam。不設 = 自動找(內參記錄的那台 > 外接相機 > 筆電內建鏡頭)；要指定填 `/dev/video2` 或名稱片段，例如 `AVerMedia` |
+| `MINIPICK_WEBCAM` | webcam。不設 = 自動找(內參記錄的那台 > 外接相機 > 筆電內建鏡頭 > 虛擬相機)；要指定填 `/dev/video2`(Windows 填編號，例如 `1`)或名稱片段，例如 `AVerMedia` |
 
 **先接好 USB、打開手臂電源，再啟動伺服器。** 第一次連線時，LeRobot 會帶你做馬達校正，見下一節第 0 步。
 
@@ -169,7 +203,7 @@ python tools/charuco_calib.py undistort                  # 左原圖 / 右去畸
 
 - 拍的時候：不同距離、不同傾斜角度，板子要輪流出現在畫面四個角落和中間；角點數字變綠(≥ 20)再存。
 - RMS < 1 px 算好；工具會標出誤差特別大的照片，刪掉再跑一次 `calibrate`。
-- 不是用預設那台相機：`capture` / `undistort` 加 `--cam 2`、`--cam /dev/video2` 或 `--cam AVerMedia`。
+- 不是用預設那台相機：`capture` / `undistort` 加 `--cam 2`、`--cam /dev/video2`(Linux)或 `--cam AVerMedia`。
 - 照片存在 `workspace/charuco_images/`(跟網頁同一個)，舊的內參會備份成 `.bak`。
 
 **怎麼確認校正正確**：看「操作」分頁的即時畫面，**綠色的模型骨架要疊在畫面裡的手臂上**，黃色 ROI 框要落在你想要的位置。

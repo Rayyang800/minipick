@@ -1,0 +1,15 @@
+# Windows 用(不需要 conda)，安裝步驟見 README「Windows 安裝」。
+# PyTorch 和 SAM 2 要分開裝：PyPI 的 Windows 版 torch 只有 CPU；SAM 2 編譯時要用已經裝好的 torch。
+numpy>=2.0,<2.3
+scipy>=1.11
+# 兩個 opencv 共用同一個 cv2 資料夾，版本要一樣
+opencv-python-headless==4.13.0.92
+opencv-contrib-python-headless==4.13.0.92
+pupil-apriltags>=1.0.4
+pillow
+cv2-enumerate-cameras>=1.4
+flask>=3.0
+transformers>=4.45
+huggingface_hub
+# 只做視覺 / --no-arm 練習可以不裝
+lerobot[feetech] @ git+https://github.com/huggingface/lerobot.git@9a6bb61043bac8c14353fcb6ea513b7473c118e3

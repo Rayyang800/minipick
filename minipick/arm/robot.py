@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import sys
 import threading
 import time
 
@@ -194,10 +195,26 @@ class FakeRobot(_Base):
 ARM_USB_HINTS = ("1a86", "ch34", "single_serial", "ftdi", "ft232", "cp210", "feetech")
 
 
+def _windows_ports():
+    """Windows 的 COM port，只留 USB 的(有 VID)：藍牙的虛擬 COM port 不是手臂，去開它還會卡很久。"""
+    try:
+        from serial.tools import list_ports
+    except ImportError:          # pyserial 跟著 lerobot 一起裝；只練習視覺的環境可能沒有
+        return []
+    ports = [p for p in list_ports.comports() if p.vid is not None]
+
+    def rank(p):
+        text = f"{p.vid:04x} {p.description} {p.manufacturer}".lower()
+        return (0 if any(h in text for h in ARM_USB_HINTS) else 1, p.device)
+    return [p.device for p in sorted(ports, key=rank)]
+
+
 def arm_port_candidates():
     """手臂串列埠的候選清單(依優先順序)。SO101_PORT 有設就只用它。"""
     if config.SERIAL_PORT:
         return [config.SERIAL_PORT]
+    if sys.platform == "win32":
+        return _windows_ports()
     import glob
     import os
     seen, out = set(), []

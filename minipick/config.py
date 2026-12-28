@@ -22,9 +22,11 @@ CHECKPOINT_DIR = Path(os.environ.get("MINIPICK_CKPT", REPO_DIR / "checkpoints"))
 # ── 硬體 ────────────────────────────────────────────────────────────────
 SERIAL_PORT = os.environ.get("SO101_PORT", "")                   # 空字串 = 自動找(見 arm/robot.py 的 arm_port_candidates)
 ROBOT_ID = os.environ.get("SO101_ROBOT_ID", "main_follower")   # LeRobot 馬達校正檔的名字
-WEBCAM = os.environ.get("MINIPICK_WEBCAM", "")                 # 空字串 = 自動找；也可以填 /dev/video2 或名稱片段
+WEBCAM = os.environ.get("MINIPICK_WEBCAM", "")                 # 空字串 = 自動找；也可以填 /dev/video2(Linux)、編號 1(Windows)或名稱片段
 # 自動找相機時優先用外接 webcam；名字含這些字的(筆電內建鏡頭)排最後
-BUILTIN_CAMERA_WORDS = ("integrated", "internal", "built-in", "builtin", "facetime", "laptop")
+BUILTIN_CAMERA_WORDS = ("integrated", "internal", "built-in", "builtin", "facetime", "laptop",
+                        "hd uvc webcam")
+VIRTUAL_CAMERA_WORDS = ("virtual",)       # OBS Virtual Camera 之類的虛擬相機：排在內建鏡頭後面
 WEBCAM_SIZE = (1920, 1080)
 
 URDF_PATH = PKG_DIR / "assets" / "so101_new_calib.urdf"
